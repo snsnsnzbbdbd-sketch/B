@@ -1,0 +1,25 @@
+services:
+  - type: worker
+    name: tiktok-sandig-telegram-bot
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: ADMIN_ID
+        sync: false
+      - key: GROUP_ID
+        sync: false
+      - key: EULER_API_KEY
+        sync: false
+      - key: MAX_LIVES
+        value: "25"
+      - key: CHECK_INTERVAL
+        value: "60"
+      - key: DATABASE_PATH
+        value: /var/data/tiktok_sandig.db
+    disk:
+      name: tiktok-sandig-data
+      mountPath: /var/data
+      sizeGB: 1
