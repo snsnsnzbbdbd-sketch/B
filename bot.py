@@ -1,4 +1,4 @@
-"""TikTok LIVE treasure-box Telegram worker (Room links + SARI BOT format)."""
+"""TikTok LIVE treasure-box Telegram worker (E.K format + sandıq məlumatı)."""
 
 from __future__ import annotations
 
@@ -404,7 +404,6 @@ def parse_usernames(text: str) -> tuple[list[str], list[str]]:
 
 
 async def resolve_room_to_username(room_id: str, session_id: str) -> tuple[str | None, int | None]:
-    """TikTok room_id -> username + izleyici sayi."""
     url = "https://www.tiktok.com/api/live/detail/"
     params = {"roomID": room_id}
     headers = {
@@ -446,6 +445,9 @@ class LiveManager:
         self.running = False
         self.effective_limit = 5
         self.round_robin_offset = 0
+        # Hər user üçün izləyici və room_id
+        self._user_viewers: dict[str, int] = {}
+        self._user_room_ids: dict[str, Any] = {}
 
     async def start_scan(self) -> tuple[bool, str]:
         if self.running:
@@ -519,6 +521,8 @@ class LiveManager:
         async def on_disconnect(_: DisconnectEvent) -> None:
             await self.database.set_live(username, False)
             await self.database.clear_live(username)
+            self._user_viewers.pop(username, None)
+            self._user_room_ids.pop(username, None)
             await persist_log(self.database, logging.WARNING, f"@{username} baglanti kesildi")
 
         @client.on(EnvelopeEvent)
@@ -554,38 +558,73 @@ class LiveManager:
             await persist_log(self.database, logging.ERROR, f"Live mesaj gonderilmedi: {exc}")
 
     def _format_live_message(self, username: str, room_id: Any, event: Any) -> str:
-        room_info = getattr(event, "room_info", None) or getattr(event, "room", None) or event
-        viewers = (
-            getattr(room_info, "viewer_count", None)
-            or getattr(room_info, "total_viewer_count", None)
-            or getattr(event, "viewer_count", None)
-            or 0
-        )
+        viewers = 0
+        for attr in ("viewer_count", "total_viewer_count", "user_count", "viewers"):
+            v = getattr(event, attr, None)
+            if v:
+                try:
+                    viewers = int(v)
+                    break
+                except (TypeError, ValueError):
+                    pass
+        if not viewers:
+            room = getattr(event, "room", None) or getattr(event, "room_info", None)
+            if room:
+                for attr in ("viewer_count", "total_viewer_count", "user_count", "viewers"):
+                    v = getattr(room, attr, None)
+                    if v:
+                        try:
+                            viewers = int(v)
+                            break
+                        except (TypeError, ValueError):
+                            pass
+
+        self._user_viewers[username] = viewers
+        self._user_room_ids[username] = room_id
+
         link = f"https://tiktok.com/share/live/{room_id}" if room_id else f"https://tiktok.com/@{username}/live"
+        chance = self._calc_chance(viewers)
         lines = [
-            "SARI BOT",
-            f"TT-ID > {username}",
-            f"IZLEYICI: {viewers}",
-            f"YONETICI: {self.config.admin_username}",
-            "",
-            link,
+            f"TT-ID: @{username}",
+            f"🎁 Box: 0/0",
+            f"👀 İzleyici: {viewers}",
+            f"🎯 Şans: %{chance}",
+            f"🔗 Link: {link}",
         ]
         return "\n".join(lines)
 
+    @staticmethod
+    def _calc_chance(viewers: int) -> int:
+        if viewers <= 0:
+            return 100
+        if viewers <= 15:
+            return 100
+        value = int(1500 / viewers)
+        return max(2, min(100, value))
+
     async def _handle_envelope(self, username: str, event: EnvelopeEvent) -> None:
+        # TikTokLive 7.0.1-də EnvelopeEvent-in özündə sahələr var
         info = getattr(event, "envelope", None) or getattr(event, "info", None) or event
+
+        log.info(f"ENVELOPE DEBUG {username}: event={event!r}")
+
         raw_id = getattr(info, "envelope_id", None) or getattr(info, "id", None)
         if not raw_id:
-            raw_id = f"{username}-{int(time.time())}"
+            raw_id = f"{username}-{int(time.time()) // 30}"
         envelope_id = f"{username}:{raw_id}"
+
         diamonds = getattr(info, "diamond_count", None)
         people = getattr(info, "people_count", None)
+        unpack_at = getattr(info, "unpack_at", None)
+
+        log.info(f"ENVELOPE VALUES {username}: diamonds={diamonds}, people={people}, unpack_at={unpack_at}")
+
         if not await self.database.claim_envelope(envelope_id, username, diamonds, people):
             return
         if self.bot is None:
             return
         chat_id = self.config.group_id if self.config.group_id else self.config.admin_id
-        text = self._format_envelope_message(username, info, diamonds, people)
+        text = self._format_envelope_message(username, diamonds, people, unpack_at)
         try:
             await self.bot.send_message(chat_id=chat_id, text=text, disable_web_page_preview=True)
             await persist_log(self.database, logging.INFO, f"@{username} sandiq gonderildi")
@@ -593,20 +632,37 @@ class LiveManager:
             await self.database.mark_not_sent(envelope_id)
             await persist_log(self.database, logging.ERROR, f"Sandiq mesaji gonderilmedi: {exc}")
 
-    def _format_envelope_message(self, username: str, info: Any, diamonds: Any, people: Any) -> str:
+    def _format_envelope_message(self, username: str, diamonds: Any, people: Any, unpack_at: Any = None) -> str:
         total = int(diamonds) if diamonds else 0
         opened = int(people) if people else 0
         ratio = (total / opened) if opened > 0 else 0
         chance = int((opened / total) * 100) if total > 0 else 0
-        viewers = getattr(info, "viewer_count", None) or getattr(info, "viewers", None) or 0
+
+        countdown_str = "—"
+        if unpack_at:
+            try:
+                seconds = float(unpack_at)
+                if seconds > 100_000_000_000:
+                    seconds /= 1000
+                if seconds > 1_000_000_000:
+                    seconds = max(0, seconds - time.time())
+                total_sec = int(max(0, seconds))
+                countdown_str = f"{total_sec // 60} dəq {total_sec % 60:02d} san"
+            except (TypeError, ValueError):
+                countdown_str = str(unpack_at)
+
+        viewers = self._user_viewers.get(username, 0)
+        room_id = self._user_room_ids.get(username)
+        link = f"https://tiktok.com/share/live/{room_id}" if room_id else f"https://tiktok.com/@{username}/live"
+
         lines = [
-            "SARI BOT",
-            f"TT-ID > {username}",
-            f"BOX: {total}/{opened}",
-            f"RATIO: {ratio:.1f} xu",
-            f"SANS: {chance}%",
-            f"IZLEYICI: {viewers}",
-            f"YONETICI: {self.config.admin_username}",
+            f"TT-ID: @{username}",
+            f"🎁 Box: {total}/{opened}",
+            f"⚖️ Ratio: {ratio:.1f} xu",
+            f"🎯 Şans: %{chance}",
+            f"👀 İzleyici: {viewers}",
+            f"⏳ Vaxt: {countdown_str}",
+            f"🔗 Link: {link}",
         ]
         return "\n".join(lines)
 
