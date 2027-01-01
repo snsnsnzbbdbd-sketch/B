@@ -28,7 +28,7 @@ from websockets.exceptions import ConnectionClosedError
 
 
 # ============================================================
-# LOGGING / SABITLER
+# LOGGING / SABİTLƏR
 # ============================================================
 
 logging.basicConfig(
@@ -51,6 +51,8 @@ LINKS_CONCURRENCY = 2
 LINKS_DELAY = 0.5
 CLEANUP_INTERVAL = 10
 LIVE_TTL_HOURS = 24
+DISCOVERY_INTERVAL = 5
+DISCOVERY_COUNT = 30
 
 
 # ============================================================
@@ -258,6 +260,7 @@ class Config:
     check_interval: int
     database_path: str
     envelope_max_wait: int
+    discovery_enabled: bool
 
     @classmethod
     def from_env(cls):
@@ -296,6 +299,7 @@ class Config:
             check_interval=max(60, get_int("CHECK_INTERVAL", 300)),
             database_path=os.getenv("DATABASE_PATH", "tiktok_sandig.db"),
             envelope_max_wait=max(1, get_int("ENVELOPE_MAX_WAIT", 90)),
+            discovery_enabled=os.getenv("DISCOVERY_ENABLED", "1") == "1",
         )
 
 
@@ -602,6 +606,67 @@ async def resolve_room_old(rid, session_id):
 
 
 # ============================================================
+# AVTOMATİK LIVE FEED KƏŞFİ (RƏSMİ DEYİL)
+# ============================================================
+
+async def discover_live_streams(session_id):
+    """
+    TikTok-un LIVE feed-indən canlı yayımları tapır.
+    Rəsmi olmayan endpoint — TikTok dəyişəndə pozula bilər.
+    """
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/120.0 Safari/537.36"
+        ),
+        "Referer": "https://www.tiktok.com/live",
+        "Accept": "application/json",
+    }
+    if session_id:
+        headers["Cookie"] = f"sessionid={session_id}"
+
+    try:
+        async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
+            response = await client.get(
+                "https://www.tiktok.com/api/live/list/",
+                params={
+                    "aid": "1988",
+                    "count": str(DISCOVERY_COUNT),
+                    "cursor": "0",
+                },
+                headers=headers,
+            )
+
+        if response.status_code != 200:
+            log.warning("Live feed HTTP %s", response.status_code)
+            return []
+
+        data = response.json()
+        live_list = data.get("data", {}).get("liveList", [])
+
+        results = []
+        for item in live_list:
+            room = item.get("room", {}) or {}
+            owner = item.get("owner", {}) or {}
+            room_id = room.get("id") or item.get("roomId")
+            username = (
+                owner.get("uniqueId")
+                or owner.get("unique_id")
+                or owner.get("nickname")
+            )
+            viewers = room.get("userCount") or room.get("user_count") or 0
+            if room_id and username:
+                results.append((str(room_id), username, int(viewers)))
+
+        return results
+
+    except Exception as exc:
+        log.warning("Live feed xetasi: %s", exc)
+        return []
+
+
+# ============================================================
 # LIVE MANAGER
 # ============================================================
 
@@ -655,10 +720,40 @@ class LiveManager:
             await self.database.set_live(row["username"], False)
         await persist_log(self.database, logging.INFO, "Scan dayandirildi")
 
+    async def discover_and_add(self):
+        """Avtomatik LIVE feed kəşfi — yeni canlıları DB-yə əlavə edir."""
+        if not self.config.discovery_enabled:
+            return
+        try:
+            discovered = await discover_live_streams(self.config.session_id)
+            if not discovered:
+                return
+            added_accounts = 0
+            for room_id, username, viewers in discovered:
+                try:
+                    username = clean_username(username)
+                except ValueError:
+                    continue
+                await self.database.bulk_add_rooms([room_id])
+                await self.database.update_room_username(room_id, username)
+                if viewers:
+                    await self.database.update_room_viewers(room_id, viewers)
+                a, _ = await self.database.bulk_add_accounts([username])
+                added_accounts += a
+            log.info("Avtomatik kesf: %s canli, %s yeni hesab",
+                     len(discovered), added_accounts)
+        except Exception as exc:
+            log.warning("Kesf xetasi: %s", exc)
+
     async def scan_loop(self):
         while self.running:
             try:
                 self.loop_count += 1
+
+                if (self.config.discovery_enabled
+                        and self.loop_count % DISCOVERY_INTERVAL == 0):
+                    await self.discover_and_add()
+
                 if self.loop_count % CLEANUP_INTERVAL == 0:
                     try:
                         deleted = await self.database.cleanup_old_lives()
@@ -666,14 +761,17 @@ class LiveManager:
                             log.info("sent_lives temizlendi: %s", deleted)
                     except Exception as exc:
                         log.warning("Cleanup xetasi: %s", exc)
+
                 for name in list(self.monitor_tasks):
                     if self.monitor_tasks[name].done():
                         self.monitor_tasks.pop(name)
+
                 rows = await self.database.list_accounts()
                 usernames = [row["username"] for row in rows]
                 if not usernames:
                     await asyncio.sleep(self.config.check_interval)
                     continue
+
                 free_slots = self.effective_limit - len(self.monitor_tasks)
                 if free_slots > 0:
                     start = self.round_robin_offset % len(usernames)
@@ -903,7 +1001,7 @@ async def cmd_start(update, context):
         "🎁 TIKTOK SANDIQ BOTU\n\n"
         "/addlive username1 username2\n/addroom room_id\n/rooms\n"
         "/removeroom room_id\n/removelive username\n/bulkdelete\n"
-        "/lives\n/stats\n/startscan\n/stopscan\n/id")
+        "/lives\n/stats\n/startscan\n/stopscan\n/discover\n/id")
 
 
 async def cmd_id(update, context):
@@ -1066,6 +1164,14 @@ async def cmd_stopscan(update, context):
     await update.message.reply_text("Scan dayandirildi.")
 
 
+@admin_only
+async def cmd_discover(update, context):
+    """Əl ilə avtomatik kəşfi tetiklə."""
+    manager = context.application.bot_data["manager"]
+    await manager.discover_and_add()
+    await update.message.reply_text("Kesf tamamlandi.")
+
+
 # ============================================================
 # MAIN
 # ============================================================
@@ -1119,7 +1225,7 @@ async def run_worker():
         "removeroom": cmd_removeroom, "removelive": cmd_removelive,
         "bulkdelete": cmd_bulkdelete, "lives": cmd_lives,
         "stats": cmd_stats, "startscan": cmd_startscan,
-        "stopscan": cmd_stopscan,
+        "stopscan": cmd_stopscan, "discover": cmd_discover,
     }
     for name, handler in commands.items():
         app.add_handler(CommandHandler(name, handler))
