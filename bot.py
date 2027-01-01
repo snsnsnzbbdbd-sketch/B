@@ -45,10 +45,10 @@ MAX_SUPPORTED_LIVES = 25
 MAX_BULK_ADD = 100
 MAX_RECONNECT_ATTEMPTS = 5
 
-# ⚡ 20× TEZLIK AYARLARI
-MAX_CONCURRENT_WS = 20      # eyni anda 20 WebSocket (əvvəl 5)
-LINKS_CONCURRENCY = 3       # 3 paralel link resolve
-LINKS_DELAY = 0.2           # 0.2 saniyə fasilə (əvvəl 1.0)
+# ⚡ OPTİMAL AYARLAR
+MAX_CONCURRENT_WS = 10       # eyni anda 10 WebSocket
+LINKS_CONCURRENCY = 2        # 2 paralel link resolve
+LINKS_DELAY = 0.5            # 0.5 saniyə fasilə
 CLEANUP_INTERVAL = 10
 LIVE_TTL_HOURS = 24
 
@@ -214,11 +214,11 @@ class Config:
                 MAX_SUPPORTED_LIVES,
                 get_int("MAX_LIVES", MAX_SUPPORTED_LIVES),
             )),
-            # ⚡ 20× tezlik: 15 saniyə
-            check_interval=max(15, get_int("CHECK_INTERVAL", 15)),
+            # ⚡ OPTİMAL: 30 saniyə
+            check_interval=max(30, get_int("CHECK_INTERVAL", 30)),
             database_path=os.getenv("DATABASE_PATH", "tiktok_sandig.db"),
-            # ⚡ 20× tezlik: 600 saniyə (10 dəqiqə)
-            envelope_max_wait=max(1, get_int("ENVELOPE_MAX_WAIT", 600)),
+            # ⚡ OPTİMAL: 300 saniyə (5 dəqiqə)
+            envelope_max_wait=max(1, get_int("ENVELOPE_MAX_WAIT", 300)),
         )
 
 
@@ -525,7 +525,7 @@ async def resolve_room_old(rid, session_id):
 
 
 # ============================================================
-# LIVE MANAGER (20× TEZLIK)
+# LIVE MANAGER (OPTİMAL)
 # ============================================================
 
 class LiveManager:
@@ -536,7 +536,7 @@ class LiveManager:
         self.running = False
         self.scan_task = None
         self.monitor_tasks = {}
-        # ⚡ 20× tezlik: 20 WebSocket
+        # ⚡ OPTİMAL: 10 WebSocket
         self.effective_limit = min(config.max_lives, MAX_CONCURRENT_WS)
         self.round_robin_offset = 0
         self.user_viewers = {}
@@ -638,7 +638,7 @@ class LiveManager:
                     return
                 self.user_room_ids[username] = room_id
                 if await self.database.claim_live(username, str(room_id)):
-                    await asyncio.sleep(3)  # 5 → 3 (daha tez)
+                    await asyncio.sleep(5)  # 3 → 5 (optimal)
                     await self.send_live_notification(username, room_id)
 
             @client.on(DisconnectEvent)
@@ -675,14 +675,14 @@ class LiveManager:
                         await persist_log(
                             self.database, logging.WARNING,
                             f"@{username} signature rate limit: {exc}")
-                        await asyncio.sleep(15)  # 30 → 15 (daha tez)
+                        await asyncio.sleep(30)  # 15 → 30 (optimal)
                     except ConnectionClosedError:
-                        await asyncio.sleep(5 * (attempt + 1))  # 10 → 5
+                        await asyncio.sleep(10 * (attempt + 1))  # 5 → 10
                     except Exception as exc:
                         await persist_log(
                             self.database, logging.ERROR,
                             f"@{username} LIVE xetasi: {exc}")
-                        await asyncio.sleep(5)  # 10 → 5
+                        await asyncio.sleep(10)  # 5 → 10
             finally:
                 try:
                     if client.connected:
@@ -824,7 +824,7 @@ async def cmd_start(update, context):
     if not is_admin(update, context.application.bot_data["config"]):
         return await update.message.reply_text("TikTok Sandiq Botu aktivdir.")
     await update.message.reply_text(
-        "🎁 TIKTOK SANDIQ BOTU (20× TEZLIK)\n\n"
+        "🎁 TIKTOK SANDIQ BOTU\n\n"
         "/addlive username1 username2\n/addroom room_id\n/rooms\n"
         "/removeroom room_id\n/removelive username\n/bulkdelete\n"
         "/lives\n/stats\n/startscan\n/stopscan\n/id")
@@ -972,7 +972,7 @@ async def cmd_lives(update, context):
 async def cmd_stats(update, context):
     stats = await context.application.bot_data["db"].stats()
     await update.message.reply_text(
-        "📊 STATISTIKA (20× TEZLIK)\n\n"
+        "📊 STATISTIKA\n\n"
         f"Hesablar: {stats['accounts']}\nCanli: {stats['live']}\n"
         f"Gonderilen sandiq: {stats['sent']}\n"
         f"Xeta / Warning: {stats['errors']}")
@@ -1053,7 +1053,7 @@ async def run_worker():
     await app.initialize()
     await app.start()
     await app.updater.start_polling()
-    log.info("TikTok Sandiq Botu basladi (20× TEZLIK)")
+    log.info("TikTok Sandiq Botu basladi")
 
     # 🔥 SEED ROOMS avtomatik əlavə
     asyncio.create_task(seed_rooms_on_start(db, config))
