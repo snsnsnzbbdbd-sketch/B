@@ -26,6 +26,7 @@ from TikTokLive.events import (
 )
 from websockets.exceptions import ConnectionClosedError
 
+
 # ============================================================
 # LOGGING / SABITLER
 # ============================================================
@@ -44,213 +45,85 @@ MAX_SUPPORTED_LIVES = 25
 MAX_BULK_ADD = 100
 MAX_RECONNECT_ATTEMPTS = 5
 
-# Optimallaşdırma sabitləri
-MAX_CONCURRENT_WS = 5
-LINKS_CONCURRENCY = 1
-LINKS_DELAY = 1.0
+# ⚡ 20× TEZLIK AYARLARI
+MAX_CONCURRENT_WS = 20      # eyni anda 20 WebSocket (əvvəl 5)
+LINKS_CONCURRENCY = 3       # 3 paralel link resolve
+LINKS_DELAY = 0.2           # 0.2 saniyə fasilə (əvvəl 1.0)
 CLEANUP_INTERVAL = 10
 LIVE_TTL_HOURS = 24
+
 
 # ============================================================
 # 📌 SEED_ROOMS — BOT İŞƏ BAŞLAYAN KİMİ AVTOMATİK ƏLAVƏ OLUNUR
 # ============================================================
 SEED_ROOMS = [
-    "7725761500354595585",
-    "7725735069368847156",
-    "7725745879214345012",
-    "7725741692951415573",
-    "7725744415121197827",
-    "7725704583942687506",
-    "7725740893948349190",
-    "7725542778495863573",
-    "7725734232433232658",
-    "7725704376043555605",
-    "7725740895521229576",
-    "7725697956741188353",
-    "7725758337643580199",
-    "7725745950832921396",
-    "7725666497251199745",
-    "7725733311213079297",
-    "7725744276407159559",
-    "7725740373808565044",
-    "7725686244901948166",
-    "7725730469979638549",
-    "7725716202849700626",
-    "7725718528195709702",
-    "7725761579865721633",
-    "7725749714913594145",
-    "7725735185161030407",
-    "7725730215002917639",
-    "7725753675326573364",
-    "7725737391822736129",
-    "7725741389056576262",
-    "7725732173348653825",
-    "7725699938079886132",
-    "7725704127199709972",
-    "7725738248303168263",
-    "7725756965724523265",
-    "7725724803642592021",
-    "7725717844075973377",
-    "7725747489391037205",
-    "7725739922824661780",
-    "7725742726800755508",
-    "7725712781756238614",
-    "7725735799148317473",
-    "7725728436475448070",
-    "7725631027464506145",
-    "7725760490474949383",
-    "7725756039848741650",
-    "7725765025243220754",
-    "7725747610774670132",
-    "7725714561109854978",
-    "7725745907915983637",
-    "7725742266727336726",
-    "7725738621768911634",
-    "7725719379173837574",
-    "7725731157349894913",
-    "7725747158799977217",
-    "7725747894904802055",
-    "7725734589091760914",
-    "7725732888767580949",
-    "7725730648857611028",
-    "7725721297786833685",
-    "7725753236837370630",
-    "7725743079076121350",
-    "7725738302821272340",
-    "7725687205313940230",
-    "7725737117946743560",
-    "7725743924018826004",
-    "7725680122875104052",
-    "7725757069973785362",
-    "7725717625325505288",
-    "7725733026868628230",
-    "7725723901988293415",
-    "7725762829403310855",
-    "7725748935708461831",
-    "7725734888959429377",
-    "7725753612924553990",
-    "7725733399901506326",
-    "7725746132676119304",
-    "7725746133296761608",
-    "7725707388124859143",
-    "7725745852442708737",
-    "7725734912762530581",
-    "7725763118927776545",
-    "7725711237603986194",
-    "7725751853736659764",
-    "7725720397178243846",
-    "7725711290333432596",
-    "7725745610590472961",
-    "7725755042887715605",
-    "7725735585461127954",
-    "7725730096727902977",
-    "7725745092903865106",
-    "7725764628319439617",
-    "7725747252228033300",
-    "7725721913968986887",
-    "7725749622128265985",
-    "7725667217441934098",
-    "7725764505946393351",
-    "7725710259461524276",
-    "7725747967885363975",
-    "7725744686555499285",
-    "7725742443043228468",
-    "7725748788882590465",
-    "7725717633915570945",
-    "7725745352448264966",
-    "7725699234221067026",
-    "7725758514455776052",
-    "7725741079803546376",
-    "7725758275790932754",
-    "7725745627681934132",
-    "7725718344841841411",
-    "7725763683602975496",
-    "7725743103415520018",
-    "7725767496441613076",
-    "7725759936386386740",
-    "7725745331065555718",
-    "7725713751252536084",
-    "7725737595632306964",
-    "7725761294665976582",
-    "7725753306472909589",
-    "7725724052694534919",
-    "7725732958488873748",
-    "7725755417876007681",
-    "7725738862765230849",
-    "7725737587473697588",
-    "7725730561003621126",
-    "7725730330321095445",
-    "7725754036447726358",
-    "7725730536399899393",
-    "7725763482888555285",
-    "7725735432558218014",
-    "7725736884441287431",
-    "7725722842759318324",
-    "7725747120612051730",
-    "7725719024596044545",
-    "7725760509290679058",
-    "7725758440329136904",
-    "7725730449959521044",
-    "7725731514574523156",
-    "7725761249535462165",
-    "7725724093446277909",
-    "7725761022371302196",
-    "7725753685188037377",
-    "7725718412869077767",
-    "7725767993262656263",
-    "7725752976047901479",
-    "7725766940106754824",
-    "7725737507438725909",
-    "7725722102925495058",
-    "7725752952983997190",
-    "7725770156902812438",
-    "7725738498187954965",
-    "7725754634154101556",
-    "7725738293174586120",
-    "7725747926110128904",
-    "7725737717966932788",
-    "7725748274745494293",
-    "7725767060484246324",
-    "7725772643806219029",
-    "7725717443905145601",
-    "7725741594317425428",
-    "7725746437027613479",
-    "7725692259210971905",
-    "7725748907087858450",
-    "7725752078328597255",
-    "7725757101124930326",
-    "7725748870579456775",
-    "7725752275209128705",
-    "7725762419594840853",
-    "7725717059669199636",
-    "7725747956234226450",
-    "7725757117600156422",
-    "7725738314459925249",
-    "7725732460696947476",
-    "7725753561652742933",
-    "7725764147526896436",
-    "7725715112773962497",
-    "7725753007850081031",
-    "7725719960437279496",
-    "7725761285559700245",
-    "7725753441011845896",
-    "7725760059335330566",
-    "7725759224881351444",
-    "7725738674612177685",
-    "7725717535683644180",
-    "7725758611133156129",
-    "7725731185028025108",
-    "7725763800128834337",
-    "7725719872377752342",
-    "7725763608050682676",
-    "7725736221007317768",
-    "7725756392397015829",
-    "7725675411081857798",
-    "7725738214677515014",
-    "7725761885873933076",
-    "7725765579089136392",
-    "7725749389981108998",
+    "7725761500354595585", "7725735069368847156", "7725745879214345012",
+    "7725741692951415573", "7725744415121197827", "7725704583942687506",
+    "7725740893948349190", "7725542778495863573", "7725734232433232658",
+    "7725704376043555605", "7725740895521229576", "7725697956741188353",
+    "7725758337643580199", "7725745950832921396", "7725666497251199745",
+    "7725733311213079297", "7725744276407159559", "7725740373808565044",
+    "7725686244901948166", "7725730469979638549", "7725716202849700626",
+    "7725718528195709702", "7725761579865721633", "7725749714913594145",
+    "7725735185161030407", "7725730215002917639", "7725753675326573364",
+    "7725737391822736129", "7725741389056576262", "7725732173348653825",
+    "7725699938079886132", "7725704127199709972", "7725738248303168263",
+    "7725756965724523265", "7725724803642592021", "7725717844075973377",
+    "7725747489391037205", "7725739922824661780", "7725742726800755508",
+    "7725712781756238614", "7725735799148317473", "7725728436475448070",
+    "7725631027464506145", "7725760490474949383", "7725756039848741650",
+    "7725765025243220754", "7725747610774670132", "7725714561109854978",
+    "7725745907915983637", "7725742266727336726", "7725738621768911634",
+    "7725719379173837574", "7725731157349894913", "7725747158799977217",
+    "7725747894904802055", "7725734589091760914", "7725732888767580949",
+    "7725730648857611028", "7725721297786833685", "7725753236837370630",
+    "7725743079076121350", "7725738302821272340", "7725687205313940230",
+    "7725737117946743560", "7725743924018826004", "7725680122875104052",
+    "7725757069973785362", "7725717625325505288", "7725733026868628230",
+    "7725723901988293415", "7725762829403310855", "7725748935708461831",
+    "7725734888959429377", "7725753612924553990", "7725733399901506326",
+    "7725746132676119304", "7725746133296761608", "7725707388124859143",
+    "7725745852442708737", "7725734912762530581", "7725763118927776545",
+    "7725711237603986194", "7725751853736659764", "7725720397178243846",
+    "7725711290333432596", "7725745610590472961", "7725755042887715605",
+    "7725735585461127954", "7725730096727902977", "7725745092903865106",
+    "7725764628319439617", "7725747252228033300", "7725721913968986887",
+    "7725749622128265985", "7725667217441934098", "7725764505946393351",
+    "7725710259461524276", "7725747967885363975", "7725744686555499285",
+    "7725742443043228468", "7725748788882590465", "7725717633915570945",
+    "7725745352448264966", "7725699234221067026", "7725758514455776052",
+    "7725741079803546376", "7725758275790932754", "7725745627681934132",
+    "7725718344841841411", "7725763683602975496", "7725743103415520018",
+    "7725767496441613076", "7725759936386386740", "7725745331065555718",
+    "7725713751252536084", "7725737595632306964", "7725761294665976582",
+    "7725753306472909589", "7725724052694534919", "7725732958488873748",
+    "7725755417876007681", "7725738862765230849", "7725737587473697588",
+    "7725730561003621126", "7725730330321095445", "7725754036447726358",
+    "7725730536399899393", "7725763482888555285", "7725735432558218014",
+    "7725736884441287431", "7725722842759318324", "7725747120612051730",
+    "7725719024596044545", "7725760509290679058", "7725758440329136904",
+    "7725730449959521044", "7725731514574523156", "7725761249535462165",
+    "7725724093446277909", "7725761022371302196", "7725753685188037377",
+    "7725718412869077767", "7725767993262656263", "7725752976047901479",
+    "7725766940106754824", "7725737507438725909", "7725722102925495058",
+    "7725752952983997190", "7725770156902812438", "7725738498187954965",
+    "7725754634154101556", "7725738293174586120", "7725747926110128904",
+    "7725737717966932788", "7725748274745494293", "7725767060484246324",
+    "7725772643806219029", "7725717443905145601", "7725741594317425428",
+    "7725746437027613479", "7725692259210971905", "7725748907087858450",
+    "7725752078328597255", "7725757101124930326", "7725748870579456775",
+    "7725752275209128705", "7725762419594840853", "7725717059669199636",
+    "7725747956234226450", "7725757117600156422", "7725738314459925249",
+    "7725732460696947476", "7725753561652742933", "7725764147526896436",
+    "7725715112773962497", "7725753007850081031", "7725719960437279496",
+    "7725761285559700245", "7725753441011845896", "7725760059335330566",
+    "7725759224881351444", "7725738674612177685", "7725717535683644180",
+    "7725758611133156129", "7725731185028025108", "7725763800128834337",
+    "7725719872377752342", "7725763608050682676", "7725736221007317768",
+    "7725756392397015829", "7725675411081857798", "7725738214677515014",
+    "7725761885873933076", "7725765579089136392", "7725749389981108998",
 ]
+
 
 # ============================================================
 # HEALTH SERVER
@@ -270,11 +143,13 @@ class HealthHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+
 def start_health_server():
     port = int(os.getenv("PORT", "8080"))
     server = HTTPServer(("0.0.0.0", port), HealthHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     log.info("Health server aktivdir: %s", port)
+
 
 # ============================================================
 # CONFIG
@@ -290,6 +165,7 @@ def get_int(name, default=None, required=False):
         return int(value)
     except ValueError:
         raise RuntimeError(f"{name} integer olmalidir")
+
 
 @dataclass(frozen=True)
 class Config:
@@ -338,13 +214,17 @@ class Config:
                 MAX_SUPPORTED_LIVES,
                 get_int("MAX_LIVES", MAX_SUPPORTED_LIVES),
             )),
-            check_interval=max(30, get_int("CHECK_INTERVAL", 60)),
+            # ⚡ 20× tezlik: 15 saniyə
+            check_interval=max(15, get_int("CHECK_INTERVAL", 15)),
             database_path=os.getenv("DATABASE_PATH", "tiktok_sandig.db"),
-            envelope_max_wait=max(1, get_int("ENVELOPE_MAX_WAIT", 60)),
+            # ⚡ 20× tezlik: 600 saniyə (10 dəqiqə)
+            envelope_max_wait=max(1, get_int("ENVELOPE_MAX_WAIT", 600)),
         )
+
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
+
 
 # ============================================================
 # DATABASE
@@ -525,12 +405,14 @@ class Database:
             await self.connection.close()
             self.connection = None
 
+
 async def persist_log(db, level, message):
     log.log(level, message)
     try:
         await db.add_log(logging.getLevelName(level), message)
     except Exception:
         log.exception("Log database xetasi")
+
 
 # ============================================================
 # HELPERS
@@ -541,6 +423,7 @@ def clean_username(raw):
     if not USERNAME_RE.fullmatch(username):
         raise ValueError(raw)
     return username
+
 
 def parse_usernames(text):
     good, bad, seen = [], [], set()
@@ -557,8 +440,10 @@ def parse_usernames(text):
             good.append(username)
     return good, bad
 
+
 async def links_to_usernames(text):
     sem = asyncio.Semaphore(LINKS_CONCURRENCY)
+
     async def convert(item, client):
         if "tiktok.com" not in item:
             return item
@@ -583,6 +468,7 @@ async def links_to_usernames(text):
                     room.group(1), os.getenv("TIKTOK_SESSION_ID", ""))
             return username or item
         return item
+
     async with httpx.AsyncClient(
         timeout=15, follow_redirects=True,
         headers={"User-Agent": "Mozilla/5.0"},
@@ -590,6 +476,7 @@ async def links_to_usernames(text):
         items = await asyncio.gather(
             *(convert(i, client) for i in text.split()))
     return " ".join(items)
+
 
 async def resolve_room_to_username(rid, session_id):
     try:
@@ -603,12 +490,10 @@ async def resolve_room_to_username(rid, session_id):
         owner = data.get("owner") or {}
         if owner.get("display_id"):
             return owner["display_id"], int(data.get("user_count") or 0)
-        log.warning(
-            "Room %s: username yoxdur, HTTP %s: %s",
-            rid, response.status_code, response.text[:200])
     except Exception as exc:
         log.warning("Room info xetasi %s: %s", rid, exc)
     return await resolve_room_old(rid, session_id)
+
 
 async def resolve_room_old(rid, session_id):
     headers = {
@@ -638,8 +523,9 @@ async def resolve_room_old(rid, session_id):
         log.warning("Room resolve xetasi %s: %s", rid, exc)
         return None, None
 
+
 # ============================================================
-# LIVE MANAGER
+# LIVE MANAGER (20× TEZLIK)
 # ============================================================
 
 class LiveManager:
@@ -650,6 +536,7 @@ class LiveManager:
         self.running = False
         self.scan_task = None
         self.monitor_tasks = {}
+        # ⚡ 20× tezlik: 20 WebSocket
         self.effective_limit = min(config.max_lives, MAX_CONCURRENT_WS)
         self.round_robin_offset = 0
         self.user_viewers = {}
@@ -751,7 +638,7 @@ class LiveManager:
                     return
                 self.user_room_ids[username] = room_id
                 if await self.database.claim_live(username, str(room_id)):
-                    await asyncio.sleep(5)
+                    await asyncio.sleep(3)  # 5 → 3 (daha tez)
                     await self.send_live_notification(username, room_id)
 
             @client.on(DisconnectEvent)
@@ -788,14 +675,14 @@ class LiveManager:
                         await persist_log(
                             self.database, logging.WARNING,
                             f"@{username} signature rate limit: {exc}")
-                        await asyncio.sleep(30)
+                        await asyncio.sleep(15)  # 30 → 15 (daha tez)
                     except ConnectionClosedError:
-                        await asyncio.sleep(10 * (attempt + 1))
+                        await asyncio.sleep(5 * (attempt + 1))  # 10 → 5
                     except Exception as exc:
                         await persist_log(
                             self.database, logging.ERROR,
                             f"@{username} LIVE xetasi: {exc}")
-                        await asyncio.sleep(10)
+                        await asyncio.sleep(5)  # 10 → 5
             finally:
                 try:
                     if client.connected:
@@ -828,16 +715,12 @@ class LiveManager:
         try:
             info = getattr(event, "envelope_info", None)
             if info is None:
-                await persist_log(
-                    self.database, logging.WARNING,
-                    f"@{username}: envelope_info tapilmadi")
                 return
             raw_id = getattr(info, "envelope_id", None)
             diamonds = int(getattr(info, "diamond_count", 0) or 0)
             people = int(getattr(info, "people_count", 0) or 0)
             unpack_at = getattr(info, "unpack_at", None)
             if not raw_id or diamonds <= 0 or people <= 0:
-                log.warning("BOS SANDIQ @%s", username)
                 return
             unlock = None
             try:
@@ -918,6 +801,7 @@ class LiveManager:
             f"🔗 Link: {link}",
         ])
 
+
 # ============================================================
 # TELEGRAM ADMIN
 # ============================================================
@@ -927,6 +811,7 @@ def is_admin(update: Update, config):
         update.effective_user is not None
         and update.effective_user.id == config.admin_id)
 
+
 def admin_only(func):
     async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not is_admin(update, context.application.bot_data["config"]):
@@ -934,17 +819,20 @@ def admin_only(func):
         return await func(update, context)
     return wrapper
 
+
 async def cmd_start(update, context):
     if not is_admin(update, context.application.bot_data["config"]):
         return await update.message.reply_text("TikTok Sandiq Botu aktivdir.")
     await update.message.reply_text(
-        "🎁 TIKTOK SANDIQ BOTU\n\n"
+        "🎁 TIKTOK SANDIQ BOTU (20× TEZLIK)\n\n"
         "/addlive username1 username2\n/addroom room_id\n/rooms\n"
         "/removeroom room_id\n/removelive username\n/bulkdelete\n"
         "/lives\n/stats\n/startscan\n/stopscan\n/id")
 
+
 async def cmd_id(update, context):
     await update.message.reply_text(f"Chat ID: {update.effective_chat.id}")
+
 
 @admin_only
 async def cmd_addlive(update, context):
@@ -956,6 +844,7 @@ async def cmd_addlive(update, context):
     await do_bulk_add(update, context.application.bot_data["db"],
                       usernames, bad)
 
+
 async def do_bulk_add(update, db, usernames, bad):
     if not usernames:
         return await update.message.reply_text("Duzgun username tapilmadi.")
@@ -964,6 +853,7 @@ async def do_bulk_add(update, db, usernames, bad):
         "Toplu elave tamamlandi\n\n"
         f"Elave olunan: {added}\nArtiq movcud: {skipped}\n"
         f"Yanlis format: {len(bad)}")
+
 
 @admin_only
 async def cmd_addroom(update, context):
@@ -974,6 +864,7 @@ async def cmd_addroom(update, context):
     await do_bulk_rooms(
         update, context, ROOM_ID_RE.findall(" ".join(context.args)))
 
+
 async def do_bulk_rooms(update, context, ids):
     config = context.application.bot_data["config"]
     db = context.application.bot_data["db"]
@@ -982,6 +873,7 @@ async def do_bulk_rooms(update, context, ids):
         return await update.message.reply_text("Duzgun room ID tapilmadi.")
     added, skipped = await db.bulk_add_rooms(ids)
     semaphore = asyncio.Semaphore(LINKS_CONCURRENCY)
+
     async def resolve_one(rid):
         async with semaphore:
             await asyncio.sleep(LINKS_DELAY)
@@ -996,12 +888,14 @@ async def do_bulk_rooms(update, context, ids):
         if viewers:
             await db.update_room_viewers(rid, viewers)
         return True
+
     results = await asyncio.gather(*(resolve_one(rid) for rid in ids))
     await update.message.reply_text(
         "Room elave tamamlandi\n\n"
         f"Yeni room: {added}\nKecilen: {skipped}\n"
         f"Username tapildi: {sum(results)}\n"
         f"Tapilmadi: {len(results) - sum(results)}")
+
 
 async def handle_bulk_text(update, context):
     if not is_admin(update, context.application.bot_data["config"]):
@@ -1014,6 +908,7 @@ async def handle_bulk_text(update, context):
         return await do_bulk_add(
             update, context.application.bot_data["db"], usernames, bad)
 
+
 @admin_only
 async def cmd_rooms(update, context):
     rows = await context.application.bot_data["db"].list_rooms()
@@ -1025,6 +920,7 @@ async def cmd_rooms(update, context):
         f"(izleyici: {r['last_viewers'] or 0})" for r in rows[:50]]
     await update.message.reply_text("\n".join(lines))
 
+
 @admin_only
 async def cmd_removeroom(update, context):
     if not context.args:
@@ -1035,6 +931,7 @@ async def cmd_removeroom(update, context):
     for rid in ROOM_ID_RE.findall(" ".join(context.args)):
         removed += await db.remove_room(rid)
     await update.message.reply_text(f"{removed} room silindi.")
+
 
 @admin_only
 async def cmd_removelive(update, context):
@@ -1050,12 +947,14 @@ async def cmd_removelive(update, context):
     await manager.stop_monitors(usernames)
     await update.message.reply_text(f"{removed} hesab silindi.")
 
+
 @admin_only
 async def cmd_bulkdelete(update, context):
     manager = context.application.bot_data["manager"]
     count = await context.application.bot_data["db"].bulk_remove_all()
     await manager.stop_monitors(list(manager.monitor_tasks))
     await update.message.reply_text(f"{count} hesab silindi.")
+
 
 @admin_only
 async def cmd_lives(update, context):
@@ -1068,45 +967,48 @@ async def cmd_lives(update, context):
         for r in rows[:90]]
     await update.message.reply_text("\n".join(lines))
 
+
 @admin_only
 async def cmd_stats(update, context):
     stats = await context.application.bot_data["db"].stats()
     await update.message.reply_text(
-        "📊 STATISTIKA\n\n"
+        "📊 STATISTIKA (20× TEZLIK)\n\n"
         f"Hesablar: {stats['accounts']}\nCanli: {stats['live']}\n"
         f"Gonderilen sandiq: {stats['sent']}\n"
         f"Xeta / Warning: {stats['errors']}")
+
 
 @admin_only
 async def cmd_startscan(update, context):
     _, message = await context.application.bot_data["manager"].start_scan()
     await update.message.reply_text(message)
 
+
 @admin_only
 async def cmd_stopscan(update, context):
     await context.application.bot_data["manager"].stop_scan()
     await update.message.reply_text("Scan dayandirildi.")
+
 
 # ============================================================
 # MAIN
 # ============================================================
 
 async def seed_rooms_on_start(db, config):
-    """Bot işə başlayan kimi SEED_ROOMS siyahısını emal edir."""
     if not SEED_ROOMS:
         return
     log.info(f"SEED: {len(SEED_ROOMS)} link avtomatik emal olunur...")
     added, skipped = await db.bulk_add_rooms(SEED_ROOMS)
     log.info(f"SEED rooms: yeni={added}, kecelen={skipped}")
 
-    semaphore = asyncio.Semaphore(1)
+    semaphore = asyncio.Semaphore(LINKS_CONCURRENCY)
     resolved = 0
     failed = 0
 
     async def resolve_one(rid):
         nonlocal resolved, failed
         async with semaphore:
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(LINKS_DELAY)
             username, viewers = await resolve_room_to_username(
                 rid, config.session_id)
         try:
@@ -1122,6 +1024,7 @@ async def seed_rooms_on_start(db, config):
 
     await asyncio.gather(*(resolve_one(rid) for rid in SEED_ROOMS))
     log.info(f"SEED tamam: username tapildi={resolved}, tapilmadi={failed}")
+
 
 async def run_worker():
     start_health_server()
@@ -1150,7 +1053,7 @@ async def run_worker():
     await app.initialize()
     await app.start()
     await app.updater.start_polling()
-    log.info("TikTok Sandiq Botu basladi")
+    log.info("TikTok Sandiq Botu basladi (20× TEZLIK)")
 
     # 🔥 SEED ROOMS avtomatik əlavə
     asyncio.create_task(seed_rooms_on_start(db, config))
@@ -1174,11 +1077,13 @@ async def run_worker():
         await app.shutdown()
         await db.close()
 
+
 def main():
     try:
         asyncio.run(run_worker())
     except KeyboardInterrupt:
         pass
+
 
 if __name__ == "__main__":
     main()
