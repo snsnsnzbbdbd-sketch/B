@@ -45,6 +45,13 @@ MAX_SUPPORTED_LIVES = 25
 MAX_BULK_ADD = 100
 MAX_RECONNECT_ATTEMPTS = 5
 
+# ⚡ Optimallaşdırma sabitləri
+MAX_CONCURRENT_WS = 5       # eyni anda max WebSocket
+LINKS_CONCURRENCY = 1       # link resolve — 1 paralel
+LINKS_DELAY = 1.0           # hər link arasında fasilə (saniyə)
+CLEANUP_INTERVAL = 10       # hər 10 dövrədə təmizləmə
+LIVE_TTL_HOURS = 24         # sent_lives TTL
+
 
 # ============================================================
 # HEALTH SERVER
@@ -136,7 +143,8 @@ class Config:
                 MAX_SUPPORTED_LIVES,
                 get_int("MAX_LIVES", MAX_SUPPORTED_LIVES),
             )),
-            check_interval=max(15, get_int("CHECK_INTERVAL", 30)),
+            # ⏱ 60 saniyə (30 əvəzinə) — daha az yük
+            check_interval=max(30, get_int("CHECK_INTERVAL", 60)),
             database_path=os.getenv("DATABASE_PATH", "tiktok_sandig.db"),
             envelope_max_wait=max(1, get_int("ENVELOPE_MAX_WAIT", 60)),
         )
@@ -286,6 +294,12 @@ class Database:
             "INSERT OR IGNORE INTO sent_lives VALUES (?, ?, ?)",
             (username, str(rid), utc_now())) > 0
 
+    async def cleanup_old_lives(self, ttl_hours=LIVE_TTL_HOURS):
+        cutoff = datetime.now(timezone.utc).timestamp() - (ttl_hours * 3600)
+        cutoff_str = datetime.fromtimestamp(cutoff, timezone.utc).isoformat()
+        return await self._write(
+            "DELETE FROM sent_lives WHERE sent_at < ?", (cutoff_str,))
+
     async def claim_envelope(self, envelope_id, username, diamonds, people):
         return await self._write(
             "INSERT OR IGNORE INTO sent_envelopes VALUES (?, ?, ?, ?, ?)",
@@ -358,8 +372,8 @@ def parse_usernames(text):
 
 
 async def links_to_usernames(text):
-    """TikTok linklerini username ile evez edir (qisa linkler daxil)."""
-    sem = asyncio.Semaphore(5)
+    """TikTok linklerini username ile evez edir — 1 paralel, 1s fasilə."""
+    sem = asyncio.Semaphore(LINKS_CONCURRENCY)
 
     async def convert(item, client):
         if "tiktok.com" not in item:
@@ -369,6 +383,7 @@ async def links_to_usernames(text):
         if not match:
             try:
                 async with sem:
+                    await asyncio.sleep(LINKS_DELAY)
                     response = await client.get(url)
                 match = re.search(
                     r"tiktok\.com/@([A-Za-z0-9._]+)", str(response.url))
@@ -379,6 +394,7 @@ async def links_to_usernames(text):
         room = re.search(r"/live/(\d{10,25})", url)
         if room:
             async with sem:
+                await asyncio.sleep(LINKS_DELAY)
                 username, _ = await resolve_room_to_username(
                     room.group(1), os.getenv("TIKTOK_SESSION_ID", ""))
             return username or item
@@ -444,7 +460,7 @@ async def resolve_room_old(rid, session_id):
 
 
 # ============================================================
-# LIVE MANAGER
+# LIVE MANAGER (DONMAYAN)
 # ============================================================
 
 class LiveManager:
@@ -456,18 +472,23 @@ class LiveManager:
         self.running = False
         self.scan_task = None
         self.monitor_tasks = {}
-        self.effective_limit = config.max_lives
+        # ⚡ Eyni anda max MAX_CONCURRENT_WS
+        self.effective_limit = min(config.max_lives, MAX_CONCURRENT_WS)
         self.round_robin_offset = 0
         self.user_viewers = {}
         self.user_room_ids = {}
-        self.pending = {}  # gozleyen sandiqlar: task -> username
+        self.pending = {}
+        # ⚡ WebSocket semaphore
+        self.connection_sem = asyncio.Semaphore(MAX_CONCURRENT_WS)
+        self.loop_count = 0
 
     async def start_scan(self):
         if self.running:
             return False, "Izleme artiq aktivdir."
         self.running = True
         self.scan_task = asyncio.create_task(self.scan_loop())
-        await persist_log(self.database, logging.INFO, "Scan basladi")
+        await persist_log(self.database, logging.INFO,
+                          f"Scan basladi, limit={self.effective_limit}")
         return True, f"Izleme basladi. Limit: {self.effective_limit}"
 
     async def stop_monitors(self, usernames):
@@ -498,14 +519,31 @@ class LiveManager:
     async def scan_loop(self):
         while self.running:
             try:
-                rows = await self.database.list_accounts()
-                usernames = [row["username"] for row in rows]
+                self.loop_count += 1
+                # Hər CLEANUP_INTERVAL dövrədə köhnə qeydləri sil
+                if self.loop_count % CLEANUP_INTERVAL == 0:
+                    try:
+                        deleted = await self.database.cleanup_old_lives()
+                        if deleted:
+                            log.info("sent_lives temizlendi: %s", deleted)
+                    except Exception as exc:
+                        log.warning("Cleanup xetasi: %s", exc)
 
+                # Bitmiş task-ları təmizlə
                 for name in list(self.monitor_tasks):
                     if self.monitor_tasks[name].done():
                         self.monitor_tasks.pop(name)
 
-                if usernames:
+                rows = await self.database.list_accounts()
+                usernames = [row["username"] for row in rows]
+
+                if not usernames:
+                    await asyncio.sleep(self.config.check_interval)
+                    continue
+
+                # ⚡ Yalnız boş slotları doldur
+                free_slots = self.effective_limit - len(self.monitor_tasks)
+                if free_slots > 0:
                     start = self.round_robin_offset % len(usernames)
                     ordered = usernames[start:] + usernames[:start]
                     for username in ordered:
@@ -515,87 +553,89 @@ class LiveManager:
                             continue
                         self.monitor_tasks[username] = asyncio.create_task(
                             self.monitor_account(username))
-                        # Novbeti dovre sonuncudan sonra baslayir
                         self.round_robin_offset = (
-                            usernames.index(username) + 1)
+                            usernames.index(username) + 1) % len(usernames)
+                        free_slots -= 1
+                        if free_slots <= 0:
+                            break
             except Exception as exc:
                 log.exception("Scan xetasi: %s", exc)
             await asyncio.sleep(self.config.check_interval)
 
     async def monitor_account(self, username):
-        client = TikTokLiveClient(unique_id=username)
+        # ⚡ Semaphore — eyni anda max MAX_CONCURRENT_WS
+        async with self.connection_sem:
+            client = TikTokLiveClient(unique_id=username)
 
-        if self.config.session_id:
-            try:
-                client.web.set_session(
-                    self.config.session_id, self.config.target_idc)
-            except Exception as exc:
-                log.warning("Session set xetasi: %s", exc)
-
-        @client.on(ConnectEvent)
-        async def on_connect(event):
-            room_id = getattr(event, "room_id", None) or client.room_id
-            await self.database.set_live(username, True)
-            await persist_log(
-                self.database, logging.INFO, f"@{username} LIVE qosuldu")
-            if not room_id:
-                return
-            self.user_room_ids[username] = room_id
-            if await self.database.claim_live(username, str(room_id)):
-                # Izleyici sayinin gelmesi ucun qisa gozleme
-                await asyncio.sleep(5)
-                await self.send_live_notification(username, room_id)
-
-        @client.on(DisconnectEvent)
-        async def on_disconnect(event):
-            # sent_lives silinmir: eyni yayim tekrar bildirilmesin
-            await self.database.set_live(username, False)
-            await persist_log(
-                self.database, logging.INFO, f"@{username} LIVE baglandi")
-
-        @client.on(RoomUserSeqEvent)
-        async def on_viewers(event):
-            raw = (
-                getattr(event, "total", None)
-                or getattr(event, "user_count", None)
-                or getattr(event, "total_user", None)
-            )
-            try:
-                if raw is not None:
-                    self.user_viewers[username] = int(raw)
-            except (ValueError, TypeError):
-                pass
-
-        @client.on(EnvelopeEvent)
-        async def on_envelope(event):
-            await self.handle_envelope(username, event)
-
-        try:
-            for attempt in range(MAX_RECONNECT_ATTEMPTS):
+            if self.config.session_id:
                 try:
-                    await client.connect()
-                    return
-                except UserOfflineError:
-                    return
-                except SignatureRateLimitError as exc:
-                    await persist_log(
-                        self.database, logging.WARNING,
-                        f"@{username} signature rate limit: {exc}")
-                    await asyncio.sleep(30)
-                except ConnectionClosedError:
-                    await asyncio.sleep(10 * (attempt + 1))
+                    client.web.set_session(
+                        self.config.session_id, self.config.target_idc)
                 except Exception as exc:
-                    await persist_log(
-                        self.database, logging.ERROR,
-                        f"@{username} LIVE xetasi: {exc}")
-                    await asyncio.sleep(10)
-        finally:
+                    log.warning("Session set xetasi: %s", exc)
+
+            @client.on(ConnectEvent)
+            async def on_connect(event):
+                room_id = getattr(event, "room_id", None) or client.room_id
+                await self.database.set_live(username, True)
+                await persist_log(
+                    self.database, logging.INFO, f"@{username} LIVE qosuldu")
+                if not room_id:
+                    return
+                self.user_room_ids[username] = room_id
+                if await self.database.claim_live(username, str(room_id)):
+                    await asyncio.sleep(5)
+                    await self.send_live_notification(username, room_id)
+
+            @client.on(DisconnectEvent)
+            async def on_disconnect(event):
+                await self.database.set_live(username, False)
+                await persist_log(
+                    self.database, logging.INFO, f"@{username} LIVE baglandi")
+
+            @client.on(RoomUserSeqEvent)
+            async def on_viewers(event):
+                raw = (
+                    getattr(event, "total", None)
+                    or getattr(event, "user_count", None)
+                    or getattr(event, "total_user", None)
+                )
+                try:
+                    if raw is not None:
+                        self.user_viewers[username] = int(raw)
+                except (ValueError, TypeError):
+                    pass
+
+            @client.on(EnvelopeEvent)
+            async def on_envelope(event):
+                await self.handle_envelope(username, event)
+
             try:
-                if client.connected:
-                    await client.disconnect()
-            except Exception as exc:
-                log.warning("Disconnect xetasi @%s: %s", username, exc)
-            await self.database.set_live(username, False)
+                for attempt in range(MAX_RECONNECT_ATTEMPTS):
+                    try:
+                        await client.connect()
+                        return
+                    except UserOfflineError:
+                        return
+                    except SignatureRateLimitError as exc:
+                        await persist_log(
+                            self.database, logging.WARNING,
+                            f"@{username} signature rate limit: {exc}")
+                        await asyncio.sleep(30)
+                    except ConnectionClosedError:
+                        await asyncio.sleep(10 * (attempt + 1))
+                    except Exception as exc:
+                        await persist_log(
+                            self.database, logging.ERROR,
+                            f"@{username} LIVE xetasi: {exc}")
+                        await asyncio.sleep(10)
+            finally:
+                try:
+                    if client.connected:
+                        await client.disconnect()
+                except Exception as exc:
+                    log.warning("Disconnect xetasi @%s: %s", username, exc)
+                await self.database.set_live(username, False)
 
     def chat_id(self):
         return self.config.group_id or self.config.admin_id
@@ -624,7 +664,6 @@ class LiveManager:
                 await persist_log(
                     self.database, logging.WARNING,
                     f"@{username}: envelope_info tapilmadi")
-                log.warning("ENVELOPE EVENT RAW: %r", event)
                 return
 
             raw_id = getattr(info, "envelope_id", None)
@@ -632,15 +671,14 @@ class LiveManager:
             people = int(getattr(info, "people_count", 0) or 0)
             unpack_at = getattr(info, "unpack_at", None)
 
-            # Bos ve ya natamam sandiq gonderilmir
             if not raw_id or diamonds <= 0 or people <= 0:
-                log.warning("BOS SANDIQ @%s: %r", username, info)
+                log.warning("BOS SANDIQ @%s", username)
                 return
 
-            unlock = None  # sandigin acilacagi unix vaxti
+            unlock = None
             try:
                 value = float(unpack_at or 0)
-                if value > 100_000_000_000:  # millisaniye
+                if value > 100_000_000_000:
                     value /= 1000
                 if value > 0:
                     unlock = value if value > 1_000_000_000 \
@@ -673,9 +711,10 @@ class LiveManager:
         sent = False
         try:
             if unlock is not None:
-                # Son 1 deqiqeye qeder gozle
-                await asyncio.sleep(max(
-                    0, unlock - time.time() - self.config.envelope_max_wait))
+                delay = max(
+                    0, unlock - time.time() - self.config.envelope_max_wait)
+                if delay > 0:
+                    await asyncio.sleep(delay)
             remaining = None if unlock is None else unlock - time.time()
             await self.bot.send_message(
                 chat_id=self.chat_id(),
@@ -789,10 +828,11 @@ async def do_bulk_rooms(update, context, ids):
         return await update.message.reply_text("Duzgun room ID tapilmadi.")
 
     added, skipped = await db.bulk_add_rooms(ids)
-    semaphore = asyncio.Semaphore(5)
+    semaphore = asyncio.Semaphore(LINKS_CONCURRENCY)
 
     async def resolve_one(rid):
         async with semaphore:
+            await asyncio.sleep(LINKS_DELAY)
             username, viewers = await resolve_room_to_username(
                 rid, config.session_id)
         try:
