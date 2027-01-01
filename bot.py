@@ -67,6 +67,74 @@ DISCOVERY_COUNT = 30
 
 
 # ============================================================
+# 📌 API KEY SEÇİMİ — 4 PROVAYDER
+# ============================================================
+
+def detect_signing_provider():
+    """
+    4 API açarını yoxlayır və ən uyğun olanı seçir.
+    Prioritet: EulerStream (ən çox funksiya) > TikTools > TikLive > TikRelay
+    """
+    euler = os.getenv("EULER_API_KEY", "").strip()
+    tiktools = os.getenv("TIKTOOLS_API_KEY", "").strip()
+    tiklive = os.getenv("TIKLIVE_API_KEY", "").strip()
+    tikrelay = os.getenv("TIKRELAY_API_KEY", "").strip()
+
+    providers = {
+        "euler": euler,
+        "tiktools": tiktools,
+        "tiklive": tiklive,
+        "tikrelay": tikrelay,
+    }
+
+    active = {k: v for k, v in providers.items() if v}
+    log.info(f"Aktiv API provayderleri: {list(active.keys())}")
+
+    if not active:
+        raise RuntimeError("Heç bir API açarı tapılmadı")
+
+    # EulerStream ən yaxşı funksiya dəstəyi verir, amma 100 otaq limiti var
+    # Əgər başqa provayder varsa, onu prioritetləşdir
+    for name in ("tiktools", "tiklive", "tikrelay", "euler"):
+        if name in active:
+            log.info(f"İstifadə olunan provayder: {name}")
+            return name, active[name]
+
+    return "euler", euler
+
+
+def configure_signing(provider, api_key):
+    """TikTokLive kitabxanasını seçilmiş provayderə yönləndirir."""
+    os.environ["SIGN_API_KEY"] = api_key
+
+    if provider == "euler":
+        WebDefaults.tiktok_sign_url = "https://api.eulerstream.com"
+        WebDefaults.tiktok_sign_api_key = api_key
+        os.environ["WHITELIST_AUTHENTICATED_SESSION_ID_HOST"] = "api.eulerstream.com"
+        log.info("EulerStream konfiqurasiya edildi (100 otaq/gün limiti)")
+
+    elif provider == "tiktools":
+        # TikTools sign endpoint-i
+        WebDefaults.tiktok_sign_url = "https://api.tik.tools"
+        WebDefaults.tiktok_sign_api_key = api_key
+        os.environ["WHITELIST_AUTHENTICATED_SESSION_ID_HOST"] = "api.tik.tools"
+        log.info("TikTools konfiqurasiya edildi")
+
+    elif provider == "tiklive":
+        # TikLive — eyni API formatı
+        WebDefaults.tiktok_sign_url = "https://api.tiklive.com"
+        WebDefaults.tiktok_sign_api_key = api_key
+        os.environ["WHITELIST_AUTHENTICATED_SESSION_ID_HOST"] = "api.tiklive.com"
+        log.info("TikLive konfiqurasiya edildi")
+
+    elif provider == "tikrelay":
+        WebDefaults.tiktok_sign_url = "https://api.tikrelay.com"
+        WebDefaults.tiktok_sign_api_key = api_key
+        os.environ["WHITELIST_AUTHENTICATED_SESSION_ID_HOST"] = "api.tikrelay.com"
+        log.info("TikRelay konfiqurasiya edildi")
+
+
+# ============================================================
 # 📌 SEED_ROOMS — BÜTÜN LİNKLƏR BURADA
 # ============================================================
 SEED_ROOMS = [
@@ -227,7 +295,8 @@ class Config:
     bot_token: str
     admin_id: int
     group_id: int | None
-    euler_api_key: str
+    provider: str
+    api_key: str
     session_id: str
     target_idc: str
     max_lives: int
@@ -241,35 +310,24 @@ class Config:
         if not token:
             raise RuntimeError("BOT_TOKEN yoxdur")
 
-        api_key = (
-            os.getenv("EULER_API_KEY") or os.getenv("SIGN_API_KEY") or ""
-        ).strip()
-        if not api_key:
-            raise RuntimeError("EULER_API_KEY yoxdur")
-
-        os.environ.setdefault("SIGN_API_KEY", api_key)
-        WebDefaults.tiktok_sign_api_key = api_key
+        provider, api_key = detect_signing_provider()
+        configure_signing(provider, api_key)
 
         session = os.getenv("TIKTOK_SESSION_ID", "").strip()
         target = os.getenv("TIKTOK_TARGET_IDC", "useast1a").strip()
-        if session:
-            os.environ.setdefault(
-                "WHITELIST_AUTHENTICATED_SESSION_ID_HOST",
-                "api.eulerstream.com",
-            )
 
         return cls(
             bot_token=token,
             admin_id=get_int("ADMIN_ID", required=True),
             group_id=get_int("GROUP_ID"),
-            euler_api_key=api_key,
+            provider=provider,
+            api_key=api_key,
             session_id=session,
             target_idc=target,
             max_lives=max(1, min(
                 MAX_SUPPORTED_LIVES,
                 get_int("MAX_LIVES", 25),
             )),
-            # 180 saniyə = 3 dəqiqə
             check_interval=max(60, get_int("CHECK_INTERVAL", 180)),
             database_path=os.getenv("DATABASE_PATH", "tiktok_sandig.db"),
             envelope_max_wait=max(1, get_int("ENVELOPE_MAX_WAIT", 90)),
@@ -619,7 +677,8 @@ class LiveManager:
             return False, "Izleme artiq aktivdir."
         self.running = True
         self.scan_task = asyncio.create_task(self.scan_loop())
-        await persist_log(self.database, logging.INFO, "Scan basladi")
+        await persist_log(self.database, logging.INFO,
+                          f"Scan basladi. Provayder: {self.config.provider}")
         return True, f"Izleme basladi. Limit: {self.effective_limit}"
 
     async def stop_monitors(self, usernames):
@@ -752,8 +811,9 @@ class LiveManager:
                 except SignatureRateLimitError as exc:
                     await persist_log(
                         self.database, logging.WARNING,
-                        f"@{username} signature rate limit: {exc}")
-                    await asyncio.sleep(30)
+                        f"@{username} rate limit: {exc}")
+                    # Rate limit zamanı 60 saniyə gözlə
+                    await asyncio.sleep(60)
                 except ConnectionClosedError:
                     await asyncio.sleep(10 * (attempt + 1))
                 except Exception as exc:
@@ -793,10 +853,6 @@ class LiveManager:
         try:
             info = getattr(event, "envelope_info", None)
             if info is None:
-                await persist_log(
-                    self.database, logging.WARNING,
-                    f"@{username}: envelope_info tapilmadi")
-                log.warning("ENVELOPE EVENT RAW: %r", event)
                 return
 
             raw_id = getattr(info, "envelope_id", None)
@@ -805,7 +861,6 @@ class LiveManager:
             unpack_at = getattr(info, "unpack_at", None)
 
             if not raw_id or diamonds <= 0 or people <= 0:
-                log.warning("BOS SANDIQ @%s: %r", username, info)
                 return
 
             unlock = None
@@ -908,8 +963,10 @@ def admin_only(func):
 async def cmd_start(update, context):
     if not is_admin(update, context.application.bot_data["config"]):
         return await update.message.reply_text("TikTok Sandiq Botu aktivdir.")
+    provider = context.application.bot_data["config"].provider
     await update.message.reply_text(
-        "🎁 TIKTOK SANDIQ BOTU\n\n"
+        f"🎁 TIKTOK SANDIQ BOTU\n"
+        f"📡 Provayder: {provider}\n\n"
         "/addlive username1 username2\n/addroom room_id\n/rooms\n"
         "/removeroom room_id\n/removelive username\n/bulkdelete\n"
         "/lives\n/stats\n/startscan\n/stopscan\n/id")
@@ -1057,8 +1114,10 @@ async def cmd_lives(update, context):
 @admin_only
 async def cmd_stats(update, context):
     stats = await context.application.bot_data["db"].stats()
+    provider = context.application.bot_data["config"].provider
     await update.message.reply_text(
-        "📊 STATISTIKA\n\n"
+        f"📊 STATISTIKA\n"
+        f"📡 Provayder: {provider}\n\n"
         f"Hesablar: {stats['accounts']}\nCanli: {stats['live']}\n"
         f"Gonderilen sandiq: {stats['sent']}\n"
         f"Xeta / Warning: {stats['errors']}")
@@ -1099,7 +1158,7 @@ async def seed_rooms_on_start(db, config):
         await db.update_room_username(rid, username)
         await db.bulk_add_accounts([username])
         found += 1
-    log.info("SEED tamam: %s username tapildi", found)
+    log.info(f"SEED tamam: {found} username tapildi. Provayder: {config.provider}")
 
 
 async def run_worker():
@@ -1129,7 +1188,7 @@ async def run_worker():
     await app.initialize()
     await app.start()
     await app.updater.start_polling()
-    log.info("TikTok Sandiq Botu basladi")
+    log.info(f"TikTok Sandiq Botu basladi. Provayder: {config.provider}")
     seed_task = asyncio.create_task(seed_rooms_on_start(db, config))
     await manager.start_scan()
 
