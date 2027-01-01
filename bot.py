@@ -1,28 +1,37 @@
+"""TikTok LIVE treasure-box Telegram worker (E.K format + 1 dəq filtr + 30s interval)."""
+
 from __future__ import annotations
 
 import asyncio
 import logging
 import os
 import re
-import signal
 import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from typing import Any
 
 import aiosqlite
 import httpx
 from telegram import Update
 from telegram.ext import (
-    Application, CommandHandler, ContextTypes, MessageHandler, filters,
+    Application,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
 )
 from TikTokLive import TikTokLiveClient
 from TikTokLive.client.errors import SignatureRateLimitError, UserOfflineError
 from TikTokLive.client.web.web_signer import WebDefaults
 from TikTokLive.events import (
-    ConnectEvent, DisconnectEvent, EnvelopeEvent, RoomUserSeqEvent,
+    ConnectEvent,
+    DisconnectEvent,
+    EnvelopeEvent,
+    RoomUserSeqEvent,
 )
 from websockets.exceptions import ConnectionClosedError
 
@@ -30,7 +39,6 @@ from websockets.exceptions import ConnectionClosedError
 # ============================================================
 # LOGGING / SABITLER
 # ============================================================
-
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
     format="[%(asctime)s] [%(levelname)s] %(message)s",
@@ -49,9 +57,7 @@ MAX_RECONNECT_ATTEMPTS = 5
 # ============================================================
 # HEALTH SERVER
 # ============================================================
-
 class HealthHandler(BaseHTTPRequestHandler):
-
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
@@ -72,7 +78,6 @@ def start_health_server():
 # ============================================================
 # CONFIG
 # ============================================================
-
 def get_int(name, default=None, required=False):
     value = os.getenv(name)
     if not value:
@@ -96,6 +101,7 @@ class Config:
     max_lives: int
     check_interval: int
     database_path: str
+    envelope_max_wait: int  # ⏳ Sandıq vaxtı limiti (saniyə)
 
     @classmethod
     def from_env(cls):
@@ -127,12 +133,15 @@ class Config:
             euler_api_key=api_key,
             session_id=session,
             target_idc=target,
-            max_lives=max(1, min(
-                MAX_SUPPORTED_LIVES,
-                get_int("MAX_LIVES", MAX_SUPPORTED_LIVES),
-            )),
-            check_interval=max(15, get_int("CHECK_INTERVAL", 60)),
+            max_lives=max(
+                1,
+                min(MAX_SUPPORTED_LIVES, get_int("MAX_LIVES", MAX_SUPPORTED_LIVES)),
+            ),
+            # ⏱ Hər 30 saniyədən bir yoxlama
+            check_interval=max(15, get_int("CHECK_INTERVAL", 30)),
             database_path=os.getenv("DATABASE_PATH", "tiktok_sandig.db"),
+            # ⏳ Yalnız 1 dəqiqədən az qalan sandıqlar (60 saniyə)
+            envelope_max_wait=max(1, get_int("ENVELOPE_MAX_WAIT", 60)),
         )
 
 
@@ -143,9 +152,7 @@ def utc_now():
 # ============================================================
 # DATABASE
 # ============================================================
-
 class Database:
-
     def __init__(self, path):
         self.path = Path(path)
         self.connection = None
@@ -156,7 +163,8 @@ class Database:
         self.connection = await aiosqlite.connect(self.path)
         self.connection.row_factory = aiosqlite.Row
         await self.connection.execute("PRAGMA journal_mode=WAL")
-        await self.connection.executescript("""
+        await self.connection.executescript(
+            """
         CREATE TABLE IF NOT EXISTS accounts(
             username TEXT PRIMARY KEY,
             added_at TEXT NOT NULL,
@@ -191,7 +199,8 @@ class Database:
             message TEXT NOT NULL,
             timestamp TEXT NOT NULL
         );
-        """)
+        """
+        )
         await self.connection.commit()
 
     def conn(self):
@@ -213,11 +222,14 @@ class Database:
     async def bulk_add_accounts(self, usernames):
         added = skipped = 0
         for username in usernames:
-            count = await self._write("""
+            count = await self._write(
+                """
                 INSERT INTO accounts(username, added_at) VALUES (?, ?)
                 ON CONFLICT(username) DO UPDATE SET is_active=1
                 WHERE accounts.is_active=0
-            """, (username, utc_now()))
+                """,
+                (username, utc_now()),
+            )
             if count:
                 added += 1
             else:
@@ -225,31 +237,42 @@ class Database:
         return added, skipped
 
     async def remove_account(self, username):
-        return await self._write(
-            "UPDATE accounts SET is_active=0, is_live=0 "
-            "WHERE username=? AND is_active=1", (username,)) > 0
+        return (
+            await self._write(
+                "UPDATE accounts SET is_active=0, is_live=0 "
+                "WHERE username=? AND is_active=1",
+                (username,),
+            )
+            > 0
+        )
 
     async def bulk_remove_all(self):
         return await self._write(
-            "UPDATE accounts SET is_active=0, is_live=0 WHERE is_active=1")
+            "UPDATE accounts SET is_active=0, is_live=0 WHERE is_active=1"
+        )
 
     async def list_accounts(self):
         return await self._read(
-            "SELECT * FROM accounts WHERE is_active=1 ORDER BY username")
+            "SELECT * FROM accounts WHERE is_active=1 ORDER BY username"
+        )
 
     async def set_live(self, username, live):
         await self._write(
             "UPDATE accounts SET is_live=?, last_checked=? WHERE username=?",
-            (int(live), utc_now(), username))
+            (int(live), utc_now(), username),
+        )
 
     async def bulk_add_rooms(self, room_ids):
         added = skipped = 0
         for rid in room_ids:
-            count = await self._write("""
+            count = await self._write(
+                """
                 INSERT INTO rooms(room_id, added_at) VALUES (?, ?)
                 ON CONFLICT(room_id) DO UPDATE SET is_active=1
                 WHERE rooms.is_active=0
-            """, (rid, utc_now()))
+                """,
+                (rid, utc_now()),
+            )
             if count:
                 added += 1
             else:
@@ -258,41 +281,58 @@ class Database:
 
     async def list_rooms(self):
         return await self._read(
-            "SELECT * FROM rooms WHERE is_active=1 ORDER BY added_at DESC")
+            "SELECT * FROM rooms WHERE is_active=1 ORDER BY added_at DESC"
+        )
 
     async def remove_room(self, rid):
-        return await self._write(
-            "UPDATE rooms SET is_active=0 WHERE room_id=? AND is_active=1",
-            (rid,)) > 0
+        return (
+            await self._write(
+                "UPDATE rooms SET is_active=0 WHERE room_id=? AND is_active=1",
+                (rid,),
+            )
+            > 0
+        )
 
     async def update_room_username(self, rid, username):
         await self._write(
             "UPDATE rooms SET username=?, last_checked=? WHERE room_id=?",
-            (username, utc_now(), rid))
+            (username, utc_now(), rid),
+        )
 
     async def update_room_viewers(self, rid, viewers):
         await self._write(
             "UPDATE rooms SET last_viewers=?, last_checked=? WHERE room_id=?",
-            (viewers, utc_now(), rid))
+            (viewers, utc_now(), rid),
+        )
 
     async def claim_live(self, username, rid):
-        return await self._write(
-            "INSERT OR IGNORE INTO sent_lives VALUES (?, ?, ?)",
-            (username, str(rid), utc_now())) > 0
+        return (
+            await self._write(
+                "INSERT OR IGNORE INTO sent_lives VALUES (?, ?, ?)",
+                (username, str(rid), utc_now()),
+            )
+            > 0
+        )
 
     async def claim_envelope(self, envelope_id, username, diamonds, people):
-        return await self._write(
-            "INSERT OR IGNORE INTO sent_envelopes VALUES (?, ?, ?, ?, ?)",
-            (envelope_id, username, diamonds, people, utc_now())) > 0
+        return (
+            await self._write(
+                "INSERT OR IGNORE INTO sent_envelopes VALUES (?, ?, ?, ?, ?)",
+                (envelope_id, username, diamonds, people, utc_now()),
+            )
+            > 0
+        )
 
     async def mark_not_sent(self, envelope_id):
         await self._write(
-            "DELETE FROM sent_envelopes WHERE envelope_id=?", (envelope_id,))
+            "DELETE FROM sent_envelopes WHERE envelope_id=?", (envelope_id,)
+        )
 
     async def add_log(self, level, message):
         await self._write(
-            "INSERT INTO system_logs(level, message, timestamp) "
-            "VALUES (?, ?, ?)", (level, message[:2000], utc_now()))
+            "INSERT INTO system_logs(level, message, timestamp) VALUES (?, ?, ?)",
+            (level, message[:2000], utc_now()),
+        )
 
     async def stats(self):
         async def count(sql):
@@ -300,14 +340,15 @@ class Database:
 
         return {
             "accounts": await count(
-                "SELECT COUNT(*) FROM accounts WHERE is_active=1"),
+                "SELECT COUNT(*) FROM accounts WHERE is_active=1"
+            ),
             "live": await count(
-                "SELECT COUNT(*) FROM accounts "
-                "WHERE is_active=1 AND is_live=1"),
+                "SELECT COUNT(*) FROM accounts WHERE is_active=1 AND is_live=1"
+            ),
             "sent": await count("SELECT COUNT(*) FROM sent_envelopes"),
             "errors": await count(
-                "SELECT COUNT(*) FROM system_logs "
-                "WHERE level IN ('ERROR','WARNING')"),
+                "SELECT COUNT(*) FROM system_logs WHERE level IN ('ERROR','WARNING')"
+            ),
         }
 
     async def close(self):
@@ -327,7 +368,6 @@ async def persist_log(db, level, message):
 # ============================================================
 # HELPERS
 # ============================================================
-
 def clean_username(raw):
     username = raw.strip().lstrip("@").lower()
     if not USERNAME_RE.fullmatch(username):
@@ -360,9 +400,7 @@ async def resolve_room_to_username(rid, session_id):
     if session_id:
         headers["Cookie"] = f"sessionid={session_id}"
     try:
-        async with httpx.AsyncClient(
-            timeout=15, follow_redirects=True
-        ) as client:
+        async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
             response = await client.get(
                 "https://www.tiktok.com/api/live/detail/",
                 params={"roomID": rid},
@@ -383,9 +421,7 @@ async def resolve_room_to_username(rid, session_id):
 # ============================================================
 # LIVE MANAGER
 # ============================================================
-
 class LiveManager:
-
     def __init__(self, config, database):
         self.config = config
         self.database = database
@@ -434,6 +470,7 @@ class LiveManager:
                 rows = await self.database.list_accounts()
                 usernames = [row["username"] for row in rows]
 
+                # Bitmiş task-ları təmizlə
                 for name in list(self.monitor_tasks):
                     if self.monitor_tasks[name].done():
                         self.monitor_tasks.pop(name)
@@ -447,10 +484,9 @@ class LiveManager:
                         if username in self.monitor_tasks:
                             continue
                         self.monitor_tasks[username] = asyncio.create_task(
-                            self.monitor_account(username))
-                        # Novbeti dovre sonuncudan sonra baslayir
-                        self.round_robin_offset = (
-                            usernames.index(username) + 1)
+                            self.monitor_account(username)
+                        )
+                        self.round_robin_offset = usernames.index(username) + 1
             except Exception as exc:
                 log.exception("Scan xetasi: %s", exc)
             await asyncio.sleep(self.config.check_interval)
@@ -461,30 +497,45 @@ class LiveManager:
         if self.config.session_id:
             try:
                 client.web.set_session(
-                    self.config.session_id, self.config.target_idc)
+                    self.config.session_id, self.config.target_idc
+                )
             except Exception as exc:
                 log.warning("Session set xetasi: %s", exc)
 
         @client.on(ConnectEvent)
         async def on_connect(event):
             room_id = getattr(event, "room_id", None) or client.room_id
+
+            # İzləyici sayını event-dən çıxar
+            viewers = 0
+            for attr in ("viewer_count", "total_viewer_count", "user_count"):
+                v = getattr(event, attr, None)
+                if v:
+                    try:
+                        viewers = int(v)
+                        break
+                    except (TypeError, ValueError):
+                        pass
+            if viewers:
+                self.user_viewers[username] = viewers
+
             await self.database.set_live(username, True)
             await persist_log(
-                self.database, logging.INFO, f"@{username} LIVE qosuldu")
+                self.database, logging.INFO, f"@{username} LIVE qosuldu"
+            )
             if not room_id:
                 return
             self.user_room_ids[username] = room_id
             if await self.database.claim_live(username, str(room_id)):
-                # Izleyici sayinin gelmesi ucun qisa gozleme
                 await asyncio.sleep(5)
                 await self.send_live_notification(username, room_id)
 
         @client.on(DisconnectEvent)
         async def on_disconnect(event):
-            # sent_lives silinmir: eyni yayim tekrar bildirilmesin
             await self.database.set_live(username, False)
             await persist_log(
-                self.database, logging.INFO, f"@{username} LIVE baglandi")
+                self.database, logging.INFO, f"@{username} LIVE baglandi"
+            )
 
         @client.on(RoomUserSeqEvent)
         async def on_viewers(event):
@@ -512,15 +563,19 @@ class LiveManager:
                     return
                 except SignatureRateLimitError as exc:
                     await persist_log(
-                        self.database, logging.WARNING,
-                        f"@{username} signature rate limit: {exc}")
+                        self.database,
+                        logging.WARNING,
+                        f"@{username} signature rate limit: {exc}",
+                    )
                     await asyncio.sleep(30)
                 except ConnectionClosedError:
                     await asyncio.sleep(10 * (attempt + 1))
                 except Exception as exc:
                     await persist_log(
-                        self.database, logging.ERROR,
-                        f"@{username} LIVE xetasi: {exc}")
+                        self.database,
+                        logging.ERROR,
+                        f"@{username} LIVE xetasi: {exc}",
+                    )
                     await asyncio.sleep(10)
         finally:
             try:
@@ -536,8 +591,8 @@ class LiveManager:
     async def send_live_notification(self, username, room_id):
         if self.bot is None:
             return
-        lines = [f"TT-ID: @{username}", "🔴 LIVE başladı"]
         viewers = self.user_viewers.get(username, 0)
+        lines = [f"TT-ID: @{username}", "🔴 LIVE başladı"]
         if viewers:
             lines.append(f"👀 İzleyici: {viewers}")
         lines.append(f"🔗 Link: https://tiktok.com/share/live/{room_id}")
@@ -545,18 +600,22 @@ class LiveManager:
             await self.bot.send_message(
                 chat_id=self.chat_id(),
                 text="\n".join(lines),
-                disable_web_page_preview=True)
+                disable_web_page_preview=True,
+            )
         except Exception as exc:
             await persist_log(
-                self.database, logging.ERROR, f"LIVE mesaj xetasi: {exc}")
+                self.database, logging.ERROR, f"LIVE mesaj xetasi: {exc}"
+            )
 
     async def handle_envelope(self, username, event):
         try:
             info = getattr(event, "envelope_info", None)
             if info is None:
                 await persist_log(
-                    self.database, logging.WARNING,
-                    f"@{username}: envelope_info tapilmadi")
+                    self.database,
+                    logging.WARNING,
+                    f"@{username}: envelope_info tapilmadi",
+                )
                 log.warning("ENVELOPE EVENT RAW: %r", event)
                 return
 
@@ -565,313 +624,442 @@ class LiveManager:
             people = int(getattr(info, "people_count", 0) or 0)
             unpack_at = getattr(info, "unpack_at", None)
 
-            # Bos ve ya natamam sandiq gonderilmir
             if not raw_id or diamonds <= 0 or people <= 0:
                 log.warning("BOS SANDIQ @%s: %r", username, info)
                 return
 
-            envelope_id = f"{username}:{raw_id}"
-            if self.bot is None:
+            # ⏳ Vaxt yoxlaması
+            remaining_seconds = None
+            if unpack_at:
+                try:
+                    seconds = float(unpack_at)
+                    if seconds > 100_000_000_000:
+                        seconds /= 1000
+                    if seconds > 1_000_000_000:
+                        remaining_seconds = seconds - time.time()
+                    else:
+                        remaining_seconds = seconds
+                except (TypeError, ValueError):
+                    remaining_seconds = None
+
+            # Yalnız 1 dəqiqədən az qalan sandıqlar
+            if (
+                remaining_seconds is not None
+                and remaining_seconds > self.config.envelope_max_wait
+            ):
+                log.info(
+                    "@%s sandiq vaxti cox: %.0fs, gonderilmedi",
+                    username,
+                    remaining_seconds,
+                )
                 return
+
+            envelope_id = f"{username}:{raw_id}"
             if not await self.database.claim_envelope(
                 envelope_id, username, diamonds, people
             ):
                 return
+            if self.bot is None:
+                return
 
+            text = self.format_envelope_message(
+                username, diamonds, people, remaining_seconds
+            )
             try:
                 await self.bot.send_message(
                     chat_id=self.chat_id(),
-                    text=self.format_envelope_message(
-                        username, diamonds, people, unpack_at),
-                    disable_web_page_preview=True)
+                    text=text,
+                    disable_web_page_preview=True,
+                )
                 await persist_log(
-                    self.database, logging.INFO,
-                    f"@{username} sandiq gonderildi")
+                    self.database,
+                    logging.INFO,
+                    f"@{username} sandiq gonderildi",
+                )
             except Exception as exc:
                 await self.database.mark_not_sent(envelope_id)
                 await persist_log(
-                    self.database, logging.ERROR,
-                    f"Sandiq Telegram xetasi: {exc}")
+                    self.database,
+                    logging.ERROR,
+                    f"Sandiq mesaji gonderilmedi: {exc}",
+                )
+
         except Exception as exc:
-            await persist_log(
-                self.database, logging.ERROR,
-                f"Envelope handler @{username}: {exc}")
+            log.exception("Envelope xetasi @%s: %s", username, exc)
 
     def format_envelope_message(
-        self, username, diamonds, people, unpack_at=None
+        self, username, diamonds, people, remaining_seconds=None
     ):
+        ratio = (diamonds / people) if people > 0 else 0
+        chance = int((people / diamonds) * 100) if diamonds > 0 else 0
         viewers = self.user_viewers.get(username, 0)
         room_id = self.user_room_ids.get(username)
+
+        if remaining_seconds is not None:
+            total = int(max(0, remaining_seconds))
+            time_str = f"{total // 60} dəq {total % 60:02d} san"
+        else:
+            time_str = "—"
+
         link = (
-            f"https://tiktok.com/share/live/{room_id}" if room_id
-            else f"https://tiktok.com/@{username}/live")
+            f"https://tiktok.com/share/live/{room_id}"
+            if room_id
+            else f"https://tiktok.com/@{username}/live"
+        )
 
         lines = [
             f"TT-ID: @{username}",
             f"🎁 Box: {diamonds}/{people}",
-            f"⚖️ Ratio: {diamonds / people:.1f} xu",
+            f"⚖️ Ratio: {ratio:.1f} xu",
+            f"🎯 Şans: %{chance}",
+            f"👀 İzleyici: {viewers if viewers > 0 else '—'}",
+            f"⏳ Vaxt: {time_str}",
+            f"🔗 Link: {link}",
         ]
-        if viewers:
-            chance = min(100, people * 100 / viewers)
-            lines.append(f"🎯 Təxmini şans: %{chance:.1f}")
-            lines.append(f"👀 İzleyici: {viewers}")
-
-        try:
-            value = float(unpack_at)
-            if value > 100_000_000_000:  # millisaniye
-                value /= 1000
-            if value > 1_000_000_000:  # unix vaxti
-                value -= time.time()
-            if value > 0:
-                minutes, seconds = divmod(int(value), 60)
-                lines.append(f"⏳ Vaxt: {minutes} dəq {seconds:02d} san")
-        except (ValueError, TypeError, OverflowError):
-            pass
-
-        lines.append(f"🔗 Link: {link}")
         return "\n".join(lines)
 
 
 # ============================================================
-# TELEGRAM ADMIN
+# TELEGRAM HANDLERS
 # ============================================================
-
-def is_admin(update: Update, config):
+def is_admin(update: Update, config: Config) -> bool:
     return (
         update.effective_user is not None
-        and update.effective_user.id == config.admin_id)
+        and update.effective_user.id == config.admin_id
+    )
 
 
-def admin_only(func):
-    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        if not is_admin(update, context.application.bot_data["config"]):
-            return await update.message.reply_text("Icaze yoxdur.")
-        return await func(update, context)
-    return wrapper
-
-
-async def cmd_start(update, context):
-    if not is_admin(update, context.application.bot_data["config"]):
-        return await update.message.reply_text("TikTok Sandiq Botu aktivdir.")
+async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(
-        "🎁 TIKTOK SANDIQ BOTU\n\n"
-        "/addlive username1 username2\n/addroom room_id\n/rooms\n"
-        "/removeroom room_id\n/removelive username\n/bulkdelete\n"
-        "/lives\n/stats\n/startscan\n/stopscan\n/id")
+        "TikTok Sandiq Botu\n\n"
+        "/addlive user1 user2\n"
+        "/addlive (bulk)\n"
+        "/addroom room_id or link\n"
+        "/addroom (bulk link)\n"
+        "/rooms\n"
+        "/removeroom room_id\n"
+        "/removelive user\n"
+        "/bulkdelete\n"
+        "/lives\n"
+        "/stats\n"
+        "/startscan /stopscan\n"
+        "/id"
+    )
 
 
-async def cmd_id(update, context):
-    await update.message.reply_text(f"Chat ID: {update.effective_chat.id}")
+async def cmd_id(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(
+        f"Cat ID: `{update.effective_chat.id}`", parse_mode="Markdown"
+    )
 
 
-@admin_only
-async def cmd_addlive(update, context):
+async def cmd_addlive(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.application.bot_data["config"]
+    if not is_admin(update, config):
+        return await update.message.reply_text("Icaze yoxdur.")
+    db: Database = context.application.bot_data["db"]
     if not context.args:
+        await update.message.reply_text(
+            "Istifade: /addlive user1 user2  ve ya /addlive (bulk)"
+        )
         context.user_data["awaiting_bulk"] = True
-        return await update.message.reply_text("Username siyahisini gonder.")
+        return
     usernames, bad = parse_usernames(" ".join(context.args))
-    await do_bulk_add(update, context.application.bot_data["db"],
-                      usernames, bad)
+    await _do_bulk_add(update, context, db, usernames, bad)
 
 
-async def do_bulk_add(update, db, usernames, bad):
+async def handle_bulk_text(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    if context.user_data.get("awaiting_rooms"):
+        return await handle_rooms_text(update, context)
+    if not context.user_data.get("awaiting_bulk"):
+        return
+    config: Config = context.application.bot_data["config"]
+    if not is_admin(update, config):
+        return
+    db: Database = context.application.bot_data["db"]
+    context.user_data["awaiting_bulk"] = False
+    usernames, bad = parse_usernames(update.message.text or "")
+    await _do_bulk_add(update, context, db, usernames, bad)
+
+
+async def _do_bulk_add(
+    update, context, db: Database, usernames: list[str], bad: list[str]
+) -> None:
     if not usernames:
         return await update.message.reply_text("Duzgun username tapilmadi.")
-    added, skipped = await db.bulk_add_accounts(usernames[:MAX_BULK_ADD])
-    await update.message.reply_text(
-        "Toplu elave tamamlandi\n\n"
-        f"Elave olunan: {added}\nArtiq movcud: {skipped}\n"
-        f"Yanlis format: {len(bad)}")
+    if len(usernames) > MAX_BULK_ADD:
+        usernames = usernames[:MAX_BULK_ADD]
+    added, skipped = await db.bulk_add_accounts(usernames)
+    msg = (
+        f"Toplu elave tamamlandi\n"
+        f"Elave olunan: {added}\n"
+        f"Artiq movcud: {skipped}\n"
+        f"Umumi: {len(usernames)}"
+    )
+    if bad:
+        msg += f"\nYanlis format: {len(bad)}"
+    await update.message.reply_text(msg)
 
 
-@admin_only
-async def cmd_addroom(update, context):
+async def cmd_addroom(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.application.bot_data["config"]
+    if not is_admin(update, config):
+        return await update.message.reply_text("Icaze yoxdur.")
+    db: Database = context.application.bot_data["db"]
     if not context.args:
+        await update.message.reply_text(
+            "Istifade:\n"
+            "/addroom 7725532242000251656\n"
+            "/addroom 111 222 333\n"
+            "/addroom ve ya link siyahisi (bulk)"
+        )
         context.user_data["awaiting_rooms"] = True
-        return await update.message.reply_text(
-            "Room ID ve ya TikTok LIVE linklerini gonder.")
-    await do_bulk_rooms(
-        update, context, ROOM_ID_RE.findall(" ".join(context.args)))
-
-
-async def do_bulk_rooms(update, context, ids):
-    config = context.application.bot_data["config"]
-    db = context.application.bot_data["db"]
-    ids = list(dict.fromkeys(ids))[:MAX_BULK_ADD]
-    if not ids:
-        return await update.message.reply_text("Duzgun room ID tapilmadi.")
-
-    added, skipped = await db.bulk_add_rooms(ids)
-    semaphore = asyncio.Semaphore(5)
-
-    async def resolve_one(rid):
-        async with semaphore:
-            username, viewers = await resolve_room_to_username(
-                rid, config.session_id)
-        try:
-            username = clean_username(username or "")
-        except ValueError:
-            return False
-        await db.update_room_username(rid, username)
-        await db.bulk_add_accounts([username])
-        if viewers:
-            await db.update_room_viewers(rid, viewers)
-        return True
-
-    results = await asyncio.gather(*(resolve_one(rid) for rid in ids))
-    await update.message.reply_text(
-        "Room elave tamamlandi\n\n"
-        f"Yeni room: {added}\nKecilen: {skipped}\n"
-        f"Username tapildi: {sum(results)}\n"
-        f"Tapilmadi: {len(results) - sum(results)}")
-
-
-async def handle_bulk_text(update, context):
-    if not is_admin(update, context.application.bot_data["config"]):
         return
-    text = update.message.text or ""
-    if context.user_data.pop("awaiting_rooms", False):
-        return await do_bulk_rooms(update, context, ROOM_ID_RE.findall(text))
-    if context.user_data.pop("awaiting_bulk", False):
-        usernames, bad = parse_usernames(text)
-        return await do_bulk_add(
-            update, context.application.bot_data["db"], usernames, bad)
+    raw = " ".join(context.args)
+    room_ids = ROOM_ID_RE.findall(raw)
+    await _do_bulk_rooms(update, context, db, room_ids)
 
 
-@admin_only
-async def cmd_rooms(update, context):
-    rows = await context.application.bot_data["db"].list_rooms()
+async def handle_rooms_text(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    if not context.user_data.get("awaiting_rooms"):
+        return
+    config: Config = context.application.bot_data["config"]
+    if not is_admin(update, config):
+        return
+    db: Database = context.application.bot_data["db"]
+    context.user_data["awaiting_rooms"] = False
+    room_ids = ROOM_ID_RE.findall(update.message.text or "")
+    await _do_bulk_rooms(update, context, db, room_ids)
+
+
+async def _do_bulk_rooms(
+    update, context, db: Database, room_ids: list[str]
+) -> None:
+    room_ids = list(dict.fromkeys(room_ids))
+    if not room_ids:
+        return await update.message.reply_text("Duzgun room_id tapilmadi.")
+    if len(room_ids) > 100:
+        room_ids = room_ids[:100]
+
+    added, skipped = await db.bulk_add_rooms(room_ids)
+
+    config: Config = context.application.bot_data["config"]
+    sem = asyncio.Semaphore(5)
+    resolved = 0
+    failed = 0
+
+    async def _resolve_one(rid: str):
+        nonlocal resolved, failed
+        async with sem:
+            u, v = await resolve_room_to_username(rid, config.session_id)
+            if u:
+                await db.update_room_username(rid, u)
+                await db.bulk_add_accounts([u])
+                if v:
+                    await db.update_room_viewers(rid, v)
+                resolved += 1
+            else:
+                failed += 1
+
+    await asyncio.gather(*[_resolve_one(r) for r in room_ids])
+    await update.message.reply_text(
+        f"Room elave tamamlandi\n"
+        f"Yeni room: {added}\n"
+        f"Kecalen: {skipped}\n"
+        f"Username tapildi: {resolved}\n"
+        f"Tapilmadi: {failed}\n"
+        f"Cemi: {len(room_ids)}"
+    )
+
+
+async def cmd_rooms(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.application.bot_data["config"]
+    if not is_admin(update, config):
+        return
+    db: Database = context.application.bot_data["db"]
+    rows = await db.list_rooms()
     if not rows:
         return await update.message.reply_text("Room siyahisi bosdur.")
-    lines = [f"Room siyahisi: {len(rows)}"]
-    lines += [
-        f"{r['room_id']} -> @{r['username'] or '?'} "
-        f"(izleyici: {r['last_viewers'] or 0})" for r in rows[:50]]
-    await update.message.reply_text("\n".join(lines))
+    lines = [f"Room siyahisi ({len(rows)}):"]
+    for r in rows:
+        u = r["username"] or "?"
+        v = r["last_viewers"] or 0
+        lines.append(f"`{r['room_id']}` -> @{u} (izleyici {v})")
+    text = "\n".join(lines[:80])
+    if len(lines) > 80:
+        text += f"\n... ve daha {len(lines) - 80}"
+    await update.message.reply_text(text, parse_mode="Markdown")
 
 
-@admin_only
-async def cmd_removeroom(update, context):
+async def cmd_removeroom(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.application.bot_data["config"]
+    if not is_admin(update, config):
+        return
+    db: Database = context.application.bot_data["db"]
     if not context.args:
         return await update.message.reply_text(
-            "Istifade: /removeroom room_id")
-    db = context.application.bot_data["db"]
-    removed = 0
-    for rid in ROOM_ID_RE.findall(" ".join(context.args)):
-        removed += await db.remove_room(rid)
-    await update.message.reply_text(f"{removed} room silindi.")
+            "Istifade: /removeroom room_id"
+        )
+    ids = ROOM_ID_RE.findall(" ".join(context.args))
+    n = 0
+    for r in ids:
+        if await db.remove_room(r):
+            n += 1
+    await update.message.reply_text(f"{n} room silindi.")
 
 
-@admin_only
-async def cmd_removelive(update, context):
+async def cmd_removelive(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    config: Config = context.application.bot_data["config"]
+    if not is_admin(update, config):
+        return
+    db: Database = context.application.bot_data["db"]
     if not context.args:
         return await update.message.reply_text(
-            "Istifade: /removelive username")
-    db = context.application.bot_data["db"]
-    manager = context.application.bot_data["manager"]
+            "Istifade: /removelive username"
+        )
     usernames, _ = parse_usernames(" ".join(context.args))
     removed = 0
-    for username in usernames:
-        removed += await db.remove_account(username)
-    await manager.stop_monitors(usernames)
+    for u in usernames:
+        if await db.remove_account(u):
+            removed += 1
     await update.message.reply_text(f"{removed} hesab silindi.")
 
 
-@admin_only
-async def cmd_bulkdelete(update, context):
-    manager = context.application.bot_data["manager"]
-    count = await context.application.bot_data["db"].bulk_remove_all()
-    await manager.stop_monitors(list(manager.monitor_tasks))
-    await update.message.reply_text(f"{count} hesab silindi.")
+async def cmd_bulkdelete(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    config: Config = context.application.bot_data["config"]
+    if not is_admin(update, config):
+        return
+    db: Database = context.application.bot_data["db"]
+    n = await db.bulk_remove_all()
+    await update.message.reply_text(f"{n} hesab silindi.")
 
 
-@admin_only
-async def cmd_lives(update, context):
-    rows = await context.application.bot_data["db"].list_accounts()
+async def cmd_lives(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.application.bot_data["config"]
+    if not is_admin(update, config):
+        return
+    db: Database = context.application.bot_data["db"]
+    rows = await db.list_accounts()
     if not rows:
         return await update.message.reply_text("Siyahi bosdur.")
-    lines = [f"Izlenen hesablar: {len(rows)}"]
-    lines += [
-        f"[{'LIVE' if r['is_live'] else 'OFF'}] @{r['username']}"
-        for r in rows[:90]]
-    await update.message.reply_text("\n".join(lines))
+    lines = [f"Izlenen hesablar ({len(rows)}):"]
+    for r in rows:
+        icon = "[LIVE]" if r["is_live"] else "[off]"
+        lines.append(f"{icon} @{r['username']}")
+    text = "\n".join(lines[:100])
+    if len(lines) > 100:
+        text += f"\n... ve daha {len(lines) - 100}"
+    await update.message.reply_text(text)
 
 
-@admin_only
-async def cmd_stats(update, context):
-    stats = await context.application.bot_data["db"].stats()
+async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config: Config = context.application.bot_data["config"]
+    if not is_admin(update, config):
+        return
+    db: Database = context.application.bot_data["db"]
+    s = await db.stats()
     await update.message.reply_text(
-        "📊 STATISTIKA\n\n"
-        f"Hesablar: {stats['accounts']}\nCanli: {stats['live']}\n"
-        f"Gonderilen sandiq: {stats['sent']}\n"
-        f"Xeta / Warning: {stats['errors']}")
+        f"Statistika\n\n"
+        f"Hesablar: {s['accounts']}\n"
+        f"Canli: {s['live']}\n"
+        f"Gonderilen sandiq: {s['sent']}\n"
+        f"Xeta/warning: {s['errors']}"
+    )
 
 
-@admin_only
-async def cmd_startscan(update, context):
-    _, message = await context.application.bot_data["manager"].start_scan()
-    await update.message.reply_text(message)
+async def cmd_startscan(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    config: Config = context.application.bot_data["config"]
+    if not is_admin(update, config):
+        return await update.message.reply_text("Icaze yoxdur.")
+    manager: LiveManager = context.application.bot_data["manager"]
+    ok, msg = await manager.start_scan()
+    await update.message.reply_text(msg)
 
 
-@admin_only
-async def cmd_stopscan(update, context):
-    await context.application.bot_data["manager"].stop_scan()
+async def cmd_stopscan(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    config: Config = context.application.bot_data["config"]
+    if not is_admin(update, config):
+        return await update.message.reply_text("Icaze yoxdur.")
+    manager: LiveManager = context.application.bot_data["manager"]
+    await manager.stop_scan()
     await update.message.reply_text("Scan dayandirildi.")
 
 
 # ============================================================
 # MAIN
 # ============================================================
-
-async def run_worker():
+async def run_worker() -> None:
     start_health_server()
     config = Config.from_env()
     db = Database(config.database_path)
     await db.initialize()
+
     manager = LiveManager(config, db)
 
     app = Application.builder().token(config.bot_token).build()
-    app.bot_data.update(config=config, db=db, manager=manager)
+    app.bot_data["config"] = config
+    app.bot_data["db"] = db
+    app.bot_data["manager"] = manager
     manager.bot = app.bot
 
-    commands = {
-        "start": cmd_start, "id": cmd_id, "addlive": cmd_addlive,
-        "addroom": cmd_addroom, "rooms": cmd_rooms,
-        "removeroom": cmd_removeroom, "removelive": cmd_removelive,
-        "bulkdelete": cmd_bulkdelete, "lives": cmd_lives,
-        "stats": cmd_stats, "startscan": cmd_startscan,
-        "stopscan": cmd_stopscan,
-    }
-    for name, handler in commands.items():
-        app.add_handler(CommandHandler(name, handler))
-    app.add_handler(MessageHandler(
-        filters.TEXT & ~filters.COMMAND, handle_bulk_text))
+    app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("id", cmd_id))
+    app.add_handler(CommandHandler("addlive", cmd_addlive))
+    app.add_handler(CommandHandler("addroom", cmd_addroom))
+    app.add_handler(CommandHandler("rooms", cmd_rooms))
+    app.add_handler(CommandHandler("removeroom", cmd_removeroom))
+    app.add_handler(CommandHandler("removelive", cmd_removelive))
+    app.add_handler(CommandHandler("bulkdelete", cmd_bulkdelete))
+    app.add_handler(CommandHandler("lives", cmd_lives))
+    app.add_handler(CommandHandler("stats", cmd_stats))
+    app.add_handler(CommandHandler("startscan", cmd_startscan))
+    app.add_handler(CommandHandler("stopscan", cmd_stopscan))
+    app.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND, handle_bulk_text)
+    )
 
     await app.initialize()
     await app.start()
     await app.updater.start_polling()
     log.info("TikTok Sandiq Botu basladi")
-    await manager.start_scan()
+
+    ok, msg = await manager.start_scan()
+    log.info("Avtomatik scan: %s", msg)
 
     stop_event = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            loop.add_signal_handler(sig, stop_event.set)
-        except (NotImplementedError, RuntimeError):
-            pass
+
+    def _stop(*_):
+        stop_event.set()
 
     try:
-        await stop_event.wait()
-    finally:
-        await manager.stop_scan()
-        await app.updater.stop()
-        await app.stop()
-        await app.shutdown()
-        await db.close()
+        import signal as _signal
+
+        for sig in (_signal.SIGINT, _signal.SIGTERM):
+            _signal.signal(sig, _stop)
+    except Exception:
+        pass
+
+    await stop_event.wait()
+    await app.updater.stop()
+    await app.stop()
+    await app.shutdown()
+    await manager.stop_scan()
+    await db.close()
 
 
-def main():
+def main() -> None:
     try:
         asyncio.run(run_worker())
     except KeyboardInterrupt:
