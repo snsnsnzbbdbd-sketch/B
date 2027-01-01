@@ -357,6 +357,34 @@ def parse_usernames(text):
     return good, bad
 
 
+async def links_to_usernames(text):
+    """TikTok linklerini username ile evez edir (qisa linkler daxil)."""
+    sem = asyncio.Semaphore(5)
+
+    async def convert(item, client):
+        if "tiktok.com" not in item:
+            return item
+        url = item if item.startswith("http") else f"https://{item}"
+        match = re.search(r"tiktok\.com/@([A-Za-z0-9._]+)", url)
+        if not match:
+            try:
+                async with sem:
+                    response = await client.get(url)
+                match = re.search(
+                    r"tiktok\.com/@([A-Za-z0-9._]+)", str(response.url))
+            except Exception as exc:
+                log.warning("Link acilmadi %s: %s", url, exc)
+        return match.group(1) if match else item
+
+    async with httpx.AsyncClient(
+        timeout=15, follow_redirects=True,
+        headers={"User-Agent": "Mozilla/5.0"},
+    ) as client:
+        items = await asyncio.gather(
+            *(convert(i, client) for i in text.split()))
+    return " ".join(items)
+
+
 async def resolve_room_to_username(rid, session_id):
     headers = {
         "User-Agent": "Mozilla/5.0",
@@ -698,7 +726,8 @@ async def cmd_addlive(update, context):
     if not context.args:
         context.user_data["awaiting_bulk"] = True
         return await update.message.reply_text("Username siyahisini gonder.")
-    usernames, bad = parse_usernames(" ".join(context.args))
+    usernames, bad = parse_usernames(
+        await links_to_usernames(" ".join(context.args)))
     await do_bulk_add(update, context.application.bot_data["db"],
                       usernames, bad)
 
@@ -762,7 +791,7 @@ async def handle_bulk_text(update, context):
     if context.user_data.pop("awaiting_rooms", False):
         return await do_bulk_rooms(update, context, ROOM_ID_RE.findall(text))
     if context.user_data.pop("awaiting_bulk", False):
-        usernames, bad = parse_usernames(text)
+        usernames, bad = parse_usernames(await links_to_usernames(text))
         return await do_bulk_add(
             update, context.application.bot_data["db"], usernames, bad)
 
