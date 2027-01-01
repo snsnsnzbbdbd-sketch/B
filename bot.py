@@ -374,7 +374,15 @@ async def links_to_usernames(text):
                     r"tiktok\.com/@([A-Za-z0-9._]+)", str(response.url))
             except Exception as exc:
                 log.warning("Link acilmadi %s: %s", url, exc)
-        return match.group(1) if match else item
+        if match:
+            return match.group(1)
+        room = re.search(r"/live/(\d{10,25})", url)
+        if room:
+            async with sem:
+                username, _ = await resolve_room_to_username(
+                    room.group(1), os.getenv("TIKTOK_SESSION_ID", ""))
+            return username or item
+        return item
 
     async with httpx.AsyncClient(
         timeout=15, follow_redirects=True,
@@ -386,6 +394,27 @@ async def links_to_usernames(text):
 
 
 async def resolve_room_to_username(rid, session_id):
+    # 1-ci usul: webcast room info
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.get(
+                "https://webcast.tiktok.com/webcast/room/info/",
+                params={"aid": "1988", "room_id": rid},
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+        data = response.json().get("data") or {}
+        owner = data.get("owner") or {}
+        if owner.get("display_id"):
+            return owner["display_id"], int(data.get("user_count") or 0)
+        log.warning(
+            "Room %s: username yoxdur, HTTP %s: %s",
+            rid, response.status_code, response.text[:200])
+    except Exception as exc:
+        log.warning("Room info xetasi %s: %s", rid, exc)
+    return await resolve_room_old(rid, session_id)
+
+
+async def resolve_room_old(rid, session_id):
     headers = {
         "User-Agent": "Mozilla/5.0",
         "Referer": "https://www.tiktok.com/",
