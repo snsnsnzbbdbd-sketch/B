@@ -46,7 +46,7 @@ MAX_BULK_ADD = 100
 MAX_RECONNECT_ATTEMPTS = 5
 
 # ⚡ OPTİMAL AYARLAR
-MAX_CONCURRENT_WS = 10
+MAX_CONCURRENT_WS = 30          # ← 10-dan 30-a artırıldı
 LINKS_CONCURRENCY = 2
 LINKS_DELAY = 0.5
 CLEANUP_INTERVAL = 10
@@ -610,10 +610,6 @@ async def resolve_room_old(rid, session_id):
 # ============================================================
 
 async def discover_live_streams(session_id):
-    """
-    TikTok-un LIVE feed-indən canlı yayımları tapır.
-    Rəsmi olmayan endpoint — TikTok dəyişəndə pozula bilər.
-    """
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -721,7 +717,6 @@ class LiveManager:
         await persist_log(self.database, logging.INFO, "Scan dayandirildi")
 
     async def discover_and_add(self):
-        """Avtomatik LIVE feed kəşfi — yeni canlıları DB-yə əlavə edir."""
         if not self.config.discovery_enabled:
             return
         try:
@@ -969,7 +964,6 @@ class LiveManager:
             f"TT-ID: @{username}",
             f"🎁 Box: {diamonds}/{people}",
             f"⚖️ Ratio: {diamonds / people:.1f} xu",
-            f"🎯 Şans: %{int(people * 100 / diamonds)}",
             f"👀 İzleyici: {viewers or '—'}",
             f"⏳ Vaxt: {time_str}",
             f"🔗 Link: {link}",
@@ -1166,7 +1160,6 @@ async def cmd_stopscan(update, context):
 
 @admin_only
 async def cmd_discover(update, context):
-    """Əl ilə avtomatik kəşfi tetiklə."""
     manager = context.application.bot_data["manager"]
     await manager.discover_and_add()
     await update.message.reply_text("Kesf tamamlandi.")
