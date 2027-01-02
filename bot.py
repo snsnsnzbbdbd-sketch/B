@@ -28,7 +28,7 @@ from websockets.exceptions import ConnectionClosedError
 
 
 # ============================================================
-# LOGGING / SABİTLƏR
+# LOGGING / SABITLER
 # ============================================================
 
 logging.basicConfig(
@@ -55,7 +55,7 @@ for _handler in logging.getLogger().handlers:
 USERNAME_RE = re.compile(r"^[A-Za-z0-9._]{1,64}$")
 ROOM_ID_RE = re.compile(r"\d{10,25}")
 
-MAX_SUPPORTED_LIVES = 25
+MAX_SUPPORTED_LIVES = 50
 MAX_BULK_ADD = 100
 MAX_RECONNECT_ATTEMPTS = 5
 LINKS_CONCURRENCY = 2
@@ -65,80 +65,8 @@ LIVE_TTL_HOURS = 24
 DISCOVERY_EVERY = 20
 DISCOVERY_COUNT = 30
 
-
-# ============================================================
-# 📌 API KEY SEÇİMİ — 4 PROVAYDER
-# ============================================================
-
-def detect_signing_provider():
-    """
-    4 API açarını yoxlayır və ən uyğun olanı seçir.
-    Prioritet: EulerStream (ən çox funksiya) > TikTools > TikLive > TikRelay
-    """
-    euler = os.getenv("EULER_API_KEY", "").strip()
-    tiktools = os.getenv("TIKTOOLS_API_KEY", "").strip()
-    tiklive = os.getenv("TIKLIVE_API_KEY", "").strip()
-    tikrelay = os.getenv("TIKRELAY_API_KEY", "").strip()
-
-    providers = {
-        "euler": euler,
-        "tiktools": tiktools,
-        "tiklive": tiklive,
-        "tikrelay": tikrelay,
-    }
-
-    active = {k: v for k, v in providers.items() if v}
-    log.info(f"Aktiv API provayderleri: {list(active.keys())}")
-
-    if not active:
-        raise RuntimeError("Heç bir API açarı tapılmadı")
-
-    # EulerStream ən yaxşı funksiya dəstəyi verir, amma 100 otaq limiti var
-    # Əgər başqa provayder varsa, onu prioritetləşdir
-    for name in ("tiktools", "tiklive", "tikrelay", "euler"):
-        if name in active:
-            log.info(f"İstifadə olunan provayder: {name}")
-            return name, active[name]
-
-    return "euler", euler
-
-
-def configure_signing(provider, api_key):
-    """TikTokLive kitabxanasını seçilmiş provayderə yönləndirir."""
-    os.environ["SIGN_API_KEY"] = api_key
-
-    if provider == "euler":
-        WebDefaults.tiktok_sign_url = "https://api.eulerstream.com"
-        WebDefaults.tiktok_sign_api_key = api_key
-        os.environ["WHITELIST_AUTHENTICATED_SESSION_ID_HOST"] = "api.eulerstream.com"
-        log.info("EulerStream konfiqurasiya edildi (100 otaq/gün limiti)")
-
-    elif provider == "tiktools":
-        # TikTools sign endpoint-i
-        WebDefaults.tiktok_sign_url = "https://api.tik.tools"
-        WebDefaults.tiktok_sign_api_key = api_key
-        os.environ["WHITELIST_AUTHENTICATED_SESSION_ID_HOST"] = "api.tik.tools"
-        log.info("TikTools konfiqurasiya edildi")
-
-    elif provider == "tiklive":
-        # TikLive — eyni API formatı
-        WebDefaults.tiktok_sign_url = "https://api.tiklive.com"
-        WebDefaults.tiktok_sign_api_key = api_key
-        os.environ["WHITELIST_AUTHENTICATED_SESSION_ID_HOST"] = "api.tiklive.com"
-        log.info("TikLive konfiqurasiya edildi")
-
-    elif provider == "tikrelay":
-        WebDefaults.tiktok_sign_url = "https://api.tikrelay.com"
-        WebDefaults.tiktok_sign_api_key = api_key
-        os.environ["WHITELIST_AUTHENTICATED_SESSION_ID_HOST"] = "api.tikrelay.com"
-        log.info("TikRelay konfiqurasiya edildi")
-
-
-# ============================================================
-# 📌 SEED_ROOMS — BÜTÜN LİNKLƏR BURADA
-# ============================================================
+# Room ID ve username-leri bu moterizelerin icine yapisdirin (ikisi de olar)
 SEED_ROOMS = [
-    # === KÖHNƏ LİNKLƏR (room_id) ===
     "7725761500354595585", "7725735069368847156", "7725745879214345012",
     "7725741692951415573", "7725744415121197827", "7725704583942687506",
     "7725740893948349190", "7725542778495863573", "7725734232433232658",
@@ -204,47 +132,58 @@ SEED_ROOMS = [
     "7725719872377752342", "7725763608050682676", "7725736221007317768",
     "7725756392397015829", "7725675411081857798", "7725738214677515014",
     "7725761885873933076", "7725765579089136392", "7725749389981108998",
-    # === YENİ USERNAME-LƏR ===
-    "7yzniu", "djhrider", "x0llr_", "ouail683", "misha_as.0630",
-    "cayangkufikry", "donialive1", "ksenia.babineci", "hyunjintttap",
-    "goesansangolbubu", "teamsayuri", "bapakmulah15", "ryujiixml",
-    "alda_salsa3", "user7079614504292", "lamarama__", "thth05181982",
-    "rdsbattle", "andreewj7", "kontar0w", "yuchapo1122", "amayaamu1010",
-    "chunzi222", "wagnervct", "muse._.kr", "theshedgang1",
-    "tarakochan12345", "hfgnbpbo", "ez.peazy1", "svoya.volna1",
-    "b01z__", "mercinsane", "cimahimanida", "lilianapetrisor_oficial",
-    "oeagnlgg6jp", "monik.69", "maa_2102", "nedajolic", "yuuchan.660",
-    "luliiu62", "ukraineua23", "adanalazer1", "chilla_beyy",
-    "focusednotforced", "user05439000422911", "unununeb",
-    "lavinia_ignis", "tokko_chan0926", "rabbit.co.jp", "aalyab4",
-    "yura__0624", "itsumonemui.99", "panlittlepan", "1207laa",
-    "khimsw.x", "lalaflow1410", "dorat112", "fvgowsjlisvd4g",
-    "ksa052505", "pholipmon", "achan_zatsudan", "kimaichannel",
-    "javaxa16", "chen0805chen", "chef_sidou09", "adautosgz00",
-    "nezz0_8", "dinas59621201", "rii._.uta72", "wainkunlive",
-    "0.0.0.0.0.79.7", "leo.999", "aymencls", "tonochannels",
-    "kyonpi40", "mda346427fq", "indry_yuhuuu", "hiro66k",
-    "aura.kasih060", "love520yang", "rgvlbc4an2", "haruii.._",
-    "studergames", "nothing_77134", "taserlive", "chiiyan_417",
-    "officiall047", "kestam06066", "ak_rajput143", "saglamistiqametra",
-    "a240185", "kvdkzbeiv0b", "raod_22", "zahira.live04",
-    "dianpratiwithamrin", "minamoon.gaming", "sophihrefgq", "crazykazu73",
-    "alenka11s7", "elcinn963", "la_familia_52", "sethclawson",
-    "eazy88", "hoshmangermavi", "yuhannnnn92", "m_sankaku",
-    "sniper.tiktok.vom", "bendalihacinezoubir", "suleiman_alanzi",
-    "katyusha_synchuk", "53_raed2", "wootaewoon", "aya.tajjour",
-    "8weiling_", "nolkoinsaya", "levis8697", "ajudan0301",
-    "assu0804", "thacodon011", "onlyuhwan", "missredfyp",
-    "mariadraguta8", "kaylattnn68", "manaro47", "tomosora1",
-    "bigbouss69", "neyisbay", "kaalunge", "direktors10277",
-    "razboinica4", "brizbabes", "chanokta", "alfa.tout.va.bien",
-    "haruponsnake", "nanchatte.mafia", "leo_990420",
-    "0watashiga_herausada0", "tao2546_", "trrookk12", "onanh09",
-    "abaray10", "sicrie.cruci.morti", "ablalsalaheddine.1",
-    "marc_blox11", "jeik646", "satoyui_game", "ramadhani5799_",
-    "nanakoplinx", "trn.chuppy2", "sz0s", "tahansayang87",
-    "lamlaitudau0648", "daniofoundation", "quakhu.cuaanh",
-    "bbaby333_3", "alfaris3616",
+    "7yzniu", "djhrider", "x0llr_",
+    "ouail683", "misha_as.0630", "cayangkufikry",
+    "donialive1", "ksenia.babineci", "hyunjintttap",
+    "goesansangolbubu", "teamsayuri", "bapakmulah15",
+    "ryujiixml", "alda_salsa3", "user7079614504292",
+    "lamarama__", "thth05181982", "rdsbattle",
+    "andreewj7", "kontar0w", "yuchapo1122",
+    "amayaamu1010", "chunzi222", "wagnervct",
+    "muse._.kr", "theshedgang1", "tarakochan12345",
+    "hfgnbpbo", "ez.peazy1", "svoya.volna1",
+    "b01z__", "mercinsane", "cimahimanida",
+    "lilianapetrisor_oficial", "oeagnlgg6jp", "monik.69",
+    "maa_2102", "nedajolic", "yuuchan.660",
+    "luliiu62", "ukraineua23", "adanalazer1",
+    "chilla_beyy", "focusednotforced", "user05439000422911",
+    "unununeb", "lavinia_ignis", "tokko_chan0926",
+    "rabbit.co.jp", "aalyab4", "yura__0624",
+    "itsumonemui.99", "panlittlepan", "1207laa",
+    "khimsw.x", "lalaflow1410", "dorat112",
+    "fvgowsjlisvd4g", "ksa052505", "pholipmon",
+    "achan_zatsudan", "kimaichannel", "javaxa16",
+    "chen0805chen", "chef_sidou09", "adautosgz00",
+    "nezz0_8", "dinas59621201", "rii._.uta72",
+    "wainkunlive", "0.0.0.0.0.79.7", "leo.999",
+    "aymencls", "tonochannels", "kyonpi40",
+    "mda346427fq", "indry_yuhuuu", "hiro66k",
+    "aura.kasih060", "love520yang", "rgvlbc4an2",
+    "haruii.._", "studergames", "nothing_77134",
+    "taserlive", "chiiyan_417", "officiall047",
+    "kestam06066", "ak_rajput143", "saglamistiqametra",
+    "a240185", "kvdkzbeiv0b", "raod_22",
+    "zahira.live04", "dianpratiwithamrin", "minamoon.gaming",
+    "sophihrefgq", "crazykazu73", "alenka11s7",
+    "elcinn963", "la_familia_52", "sethclawson",
+    "eazy88", "hoshmangermavi", "yuhannnnn92",
+    "m_sankaku", "sniper.tiktok.vom", "bendalihacinezoubir",
+    "suleiman_alanzi", "katyusha_synchuk", "53_raed2",
+    "wootaewoon", "aya.tajjour", "8weiling_",
+    "nolkoinsaya", "levis8697", "ajudan0301",
+    "assu0804", "thacodon011", "onlyuhwan",
+    "missredfyp", "mariadraguta8", "kaylattnn68",
+    "manaro47", "tomosora1", "bigbouss69",
+    "neyisbay", "kaalunge", "direktors10277",
+    "razboinica4", "brizbabes", "chanokta",
+    "alfa.tout.va.bien", "haruponsnake", "nanchatte.mafia",
+    "leo_990420", "0watashiga_herausada0", "tao2546_",
+    "trrookk12", "onanh09", "abaray10",
+    "sicrie.cruci.morti", "ablalsalaheddine.1", "marc_blox11",
+    "jeik646", "satoyui_game", "ramadhani5799_",
+    "nanakoplinx", "trn.chuppy2", "sz0s",
+    "tahansayang87", "lamlaitudau0648", "daniofoundation",
+    "quakhu.cuaanh", "bbaby333_3", "alfaris3616",
 ]
 
 
@@ -253,6 +192,7 @@ SEED_ROOMS = [
 # ============================================================
 
 class HealthHandler(BaseHTTPRequestHandler):
+
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
@@ -295,8 +235,7 @@ class Config:
     bot_token: str
     admin_id: int
     group_id: int | None
-    provider: str
-    api_key: str
+    euler_api_key: str
     session_id: str
     target_idc: str
     max_lives: int
@@ -310,27 +249,37 @@ class Config:
         if not token:
             raise RuntimeError("BOT_TOKEN yoxdur")
 
-        provider, api_key = detect_signing_provider()
-        configure_signing(provider, api_key)
+        api_key = (
+            os.getenv("EULER_API_KEY") or os.getenv("SIGN_API_KEY") or ""
+        ).strip()
+        if not api_key:
+            raise RuntimeError("EULER_API_KEY yoxdur")
+
+        os.environ.setdefault("SIGN_API_KEY", api_key)
+        WebDefaults.tiktok_sign_api_key = api_key
 
         session = os.getenv("TIKTOK_SESSION_ID", "").strip()
         target = os.getenv("TIKTOK_TARGET_IDC", "useast1a").strip()
+        if session:
+            os.environ.setdefault(
+                "WHITELIST_AUTHENTICATED_SESSION_ID_HOST",
+                "api.eulerstream.com",
+            )
 
         return cls(
             bot_token=token,
             admin_id=get_int("ADMIN_ID", required=True),
             group_id=get_int("GROUP_ID"),
-            provider=provider,
-            api_key=api_key,
+            euler_api_key=api_key,
             session_id=session,
             target_idc=target,
             max_lives=max(1, min(
                 MAX_SUPPORTED_LIVES,
                 get_int("MAX_LIVES", 25),
             )),
-            check_interval=max(60, get_int("CHECK_INTERVAL", 180)),
+            check_interval=max(10, get_int("CHECK_INTERVAL", 30)),
             database_path=os.getenv("DATABASE_PATH", "tiktok_sandig.db"),
-            envelope_max_wait=max(1, get_int("ENVELOPE_MAX_WAIT", 90)),
+            envelope_max_wait=max(1, get_int("ENVELOPE_MAX_WAIT", 600)),
         )
 
 
@@ -343,6 +292,7 @@ def utc_now():
 # ============================================================
 
 class Database:
+
     def __init__(self, path):
         self.path = Path(path)
         self.connection = None
@@ -549,6 +499,7 @@ def parse_usernames(text):
 
 
 async def links_to_usernames(text):
+    """TikTok linklerini username ile evez edir (qisa linkler daxil)."""
     sem = asyncio.Semaphore(LINKS_CONCURRENCY)
 
     async def convert(item, client):
@@ -585,6 +536,7 @@ async def links_to_usernames(text):
 
 
 async def resolve_room_to_username(rid, session_id):
+    # 1-ci usul: webcast room info
     try:
         async with httpx.AsyncClient(timeout=15) as client:
             response = await client.get(
@@ -596,6 +548,9 @@ async def resolve_room_to_username(rid, session_id):
         owner = data.get("owner") or {}
         if owner.get("display_id"):
             return owner["display_id"], int(data.get("user_count") or 0)
+        log.warning(
+            "Room %s: username yoxdur, HTTP %s: %s",
+            rid, response.status_code, response.text[:200])
     except Exception as exc:
         log.warning("Room info xetasi %s: %s", rid, exc)
     return await resolve_room_old(rid, session_id)
@@ -631,6 +586,7 @@ async def resolve_room_old(rid, session_id):
 
 
 async def discover_live_streams(session_id):
+    # Resmi olmayan endpoint: islemeye biler
     headers = {"User-Agent": "Mozilla/5.0",
                "Referer": "https://www.tiktok.com/live"}
     if session_id:
@@ -659,6 +615,7 @@ async def discover_live_streams(session_id):
 # ============================================================
 
 class LiveManager:
+
     def __init__(self, config, database):
         self.config = config
         self.database = database
@@ -670,15 +627,14 @@ class LiveManager:
         self.round_robin_offset = 0
         self.user_viewers = {}
         self.user_room_ids = {}
-        self.pending = {}
+        self.pending = {}  # gozleyen sandiqlar: task -> username
 
     async def start_scan(self):
         if self.running:
             return False, "Izleme artiq aktivdir."
         self.running = True
         self.scan_task = asyncio.create_task(self.scan_loop())
-        await persist_log(self.database, logging.INFO,
-                          f"Scan basladi. Provayder: {self.config.provider}")
+        await persist_log(self.database, logging.INFO, "Scan basladi")
         return True, f"Izleme basladi. Limit: {self.effective_limit}"
 
     async def stop_monitors(self, usernames):
@@ -748,6 +704,7 @@ class LiveManager:
                             continue
                         self.monitor_tasks[username] = asyncio.create_task(
                             self.monitor_account(username))
+                        # Novbeti dovre sonuncudan sonra baslayir
                         self.round_robin_offset = (
                             usernames.index(username) + 1)
             except Exception as exc:
@@ -775,11 +732,13 @@ class LiveManager:
                 return
             self.user_room_ids[username] = room_id
             if await self.database.claim_live(username, str(room_id)):
+                # Izleyici sayinin gelmesi ucun qisa gozleme
                 await asyncio.sleep(5)
                 await self.send_live_notification(username, room_id)
 
         @client.on(DisconnectEvent)
         async def on_disconnect(event):
+            # sent_lives silinmir: eyni yayim tekrar bildirilmesin
             await self.database.set_live(username, False)
             await persist_log(
                 self.database, logging.INFO, f"@{username} LIVE baglandi")
@@ -802,6 +761,15 @@ class LiveManager:
             await self.handle_envelope(username, event)
 
         try:
+            if not await client.is_live():
+                await self.close_client(client)
+                return
+        except Exception as exc:
+            log.warning("Live yoxlanmadi @%s: %s", username, exc)
+            await self.close_client(client)
+            return
+
+        try:
             for attempt in range(MAX_RECONNECT_ATTEMPTS):
                 try:
                     await client.connect()
@@ -811,9 +779,8 @@ class LiveManager:
                 except SignatureRateLimitError as exc:
                     await persist_log(
                         self.database, logging.WARNING,
-                        f"@{username} rate limit: {exc}")
-                    # Rate limit zamanı 60 saniyə gözlə
-                    await asyncio.sleep(60)
+                        f"@{username} signature rate limit: {exc}")
+                    await asyncio.sleep(30)
                 except ConnectionClosedError:
                     await asyncio.sleep(10 * (attempt + 1))
                 except Exception as exc:
@@ -827,7 +794,16 @@ class LiveManager:
                     await client.disconnect()
             except Exception as exc:
                 log.warning("Disconnect xetasi @%s: %s", username, exc)
+            await self.close_client(client)
             await self.database.set_live(username, False)
+
+    @staticmethod
+    async def close_client(client):
+        # Yaddas sizmasin deye HTTP baglantisini bagla
+        try:
+            await client.web.close()
+        except Exception as exc:
+            log.debug("Client baglanmadi: %s", exc)
 
     def chat_id(self):
         return self.config.group_id or self.config.admin_id
@@ -853,6 +829,10 @@ class LiveManager:
         try:
             info = getattr(event, "envelope_info", None)
             if info is None:
+                await persist_log(
+                    self.database, logging.WARNING,
+                    f"@{username}: envelope_info tapilmadi")
+                log.warning("ENVELOPE EVENT RAW: %r", event)
                 return
 
             raw_id = getattr(info, "envelope_id", None)
@@ -860,13 +840,15 @@ class LiveManager:
             people = int(getattr(info, "people_count", 0) or 0)
             unpack_at = getattr(info, "unpack_at", None)
 
+            # Bos ve ya natamam sandiq gonderilmir
             if not raw_id or diamonds <= 0 or people <= 0:
+                log.warning("BOS SANDIQ @%s: %r", username, info)
                 return
 
-            unlock = None
+            unlock = None  # sandigin acilacagi unix vaxti
             try:
                 value = float(unpack_at or 0)
-                if value > 100_000_000_000:
+                if value > 100_000_000_000:  # millisaniye
                     value /= 1000
                 if value > 0:
                     unlock = value if value > 1_000_000_000 \
@@ -899,6 +881,7 @@ class LiveManager:
         sent = False
         try:
             if unlock is not None:
+                # Son 1 deqiqeye qeder gozle
                 await asyncio.sleep(max(
                     0, unlock - time.time() - self.config.envelope_max_wait))
             remaining = None if unlock is None else unlock - time.time()
@@ -963,10 +946,8 @@ def admin_only(func):
 async def cmd_start(update, context):
     if not is_admin(update, context.application.bot_data["config"]):
         return await update.message.reply_text("TikTok Sandiq Botu aktivdir.")
-    provider = context.application.bot_data["config"].provider
     await update.message.reply_text(
-        f"🎁 TIKTOK SANDIQ BOTU\n"
-        f"📡 Provayder: {provider}\n\n"
+        "🎁 TIKTOK SANDIQ BOTU\n\n"
         "/addlive username1 username2\n/addroom room_id\n/rooms\n"
         "/removeroom room_id\n/removelive username\n/bulkdelete\n"
         "/lives\n/stats\n/startscan\n/stopscan\n/id")
@@ -1013,6 +994,7 @@ async def do_bulk_rooms(update, context, ids):
     ids = list(dict.fromkeys(ids))[:MAX_BULK_ADD]
     if not ids:
         return await update.message.reply_text("Duzgun room ID tapilmadi.")
+
     added, skipped = await db.bulk_add_rooms(ids)
     semaphore = asyncio.Semaphore(LINKS_CONCURRENCY)
 
@@ -1112,12 +1094,25 @@ async def cmd_lives(update, context):
 
 
 @admin_only
+async def cmd_errors(update, context):
+    rows = await context.application.bot_data["db"]._read(
+        "SELECT message FROM system_logs "
+        "WHERE level IN ('ERROR','WARNING') ORDER BY id DESC LIMIT 10")
+    text = "\n\n".join(r["message"][:300] for r in rows)
+    await update.message.reply_text(text or "Xeta yoxdur.")
+
+
+@admin_only
+async def cmd_discover(update, context):
+    added = await context.application.bot_data["manager"].discover_and_add()
+    await update.message.reply_text(f"Kesf: {added} yeni hesab.")
+
+
+@admin_only
 async def cmd_stats(update, context):
     stats = await context.application.bot_data["db"].stats()
-    provider = context.application.bot_data["config"].provider
     await update.message.reply_text(
-        f"📊 STATISTIKA\n"
-        f"📡 Provayder: {provider}\n\n"
+        "📊 STATISTIKA\n\n"
         f"Hesablar: {stats['accounts']}\nCanli: {stats['live']}\n"
         f"Gonderilen sandiq: {stats['sent']}\n"
         f"Xeta / Warning: {stats['errors']}")
@@ -1140,9 +1135,10 @@ async def cmd_stopscan(update, context):
 # ============================================================
 
 async def seed_rooms_on_start(db, config):
-    ids = list(dict.fromkeys(SEED_ROOMS))
-    if not ids:
-        return
+    items = list(dict.fromkeys(SEED_ROOMS))
+    ids = [x for x in items if x.isdigit() and len(x) >= 15]
+    names, _ = parse_usernames(" ".join(x for x in items if x not in ids))
+    await db.bulk_add_accounts(names)
     await db.bulk_add_rooms(ids)
     known = {r["room_id"] for r in await db.list_rooms() if r["username"]}
     found = 0
@@ -1158,7 +1154,7 @@ async def seed_rooms_on_start(db, config):
         await db.update_room_username(rid, username)
         await db.bulk_add_accounts([username])
         found += 1
-    log.info(f"SEED tamam: {found} username tapildi. Provayder: {config.provider}")
+    log.info("SEED tamam: %s username tapildi", found)
 
 
 async def run_worker():
@@ -1178,7 +1174,8 @@ async def run_worker():
         "removeroom": cmd_removeroom, "removelive": cmd_removelive,
         "bulkdelete": cmd_bulkdelete, "lives": cmd_lives,
         "stats": cmd_stats, "startscan": cmd_startscan,
-        "stopscan": cmd_stopscan,
+        "stopscan": cmd_stopscan, "errors": cmd_errors,
+        "discover": cmd_discover,
     }
     for name, handler in commands.items():
         app.add_handler(CommandHandler(name, handler))
@@ -1188,7 +1185,7 @@ async def run_worker():
     await app.initialize()
     await app.start()
     await app.updater.start_polling()
-    log.info(f"TikTok Sandiq Botu basladi. Provayder: {config.provider}")
+    log.info("TikTok Sandiq Botu basladi")
     seed_task = asyncio.create_task(seed_rooms_on_start(db, config))
     await manager.start_scan()
 
